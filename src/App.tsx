@@ -1,23 +1,34 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { AddBookDialog, BookInfoPanel } from '@/components/books';
 import {
+  AvatarPanel,
   CanvasErrorBoundary,
   HelpPanel,
   LibraryHud,
   ListModeLibrary,
   LocalBackupPanel,
+  MovementPad,
   OwnerSignIn,
   ReadingStats,
+  ShelvesPanel,
   type HudTab,
 } from '@/components/library';
 import { SuggestionsPanel } from '@/components/suggestions';
 import { ErrorNote, LoadingVeil } from '@/components/ui';
-import { useIsCoarsePointer, useLibraryBootstrap, useReducedMotion, useSignInHash } from '@/hooks';
+import {
+  useIsCoarsePointer,
+  useLibraryBootstrap,
+  useReducedMotion,
+  useSignInHash,
+  useSky,
+} from '@/hooks';
+import { useAvatarStore } from '@/stores/avatarStore';
+import { useShelfStore } from '@/stores/shelfStore';
 import { selectCanEdit, useAuthStore } from '@/stores/authStore';
 import { selectHasLocalBooks, useMigrationStore } from '@/stores/migrationStore';
-import { LibraryCanvas, LibraryScene } from '@/three';
-import { selectCurrentlyReading, selectShelvedBooks, useLibraryStore } from '@/stores/libraryStore';
+import { createMoveIntent, LibraryCanvas, LibraryScene } from '@/three';
+import { selectShelvedBooks, useLibraryStore } from '@/stores/libraryStore';
 import { useSuggestionStore } from '@/stores/suggestionStore';
 import { useUiStore } from '@/stores/uiStore';
 import { isWebGLAvailable } from '@/utils/webgl';
@@ -32,13 +43,15 @@ const TOAST_MS = 3500;
  */
 const TOUCH_HINT_MS = 9000;
 
-const TOUCH_HINT = 'Drag to look · tap the floor to walk · tap a book to open it';
+const TOUCH_HINT = 'Joystick to walk · drag to look · tap a book to open it';
 
-/** Shown until the reader clicks the room and the browser hands over the mouse. */
+/**
+ * Shown until the reader clicks the room and the browser hands over the mouse.
+ * Short, because the keys themselves are on screen in the corner now.
+ */
 const POINTER_HINT = (
   <>
-    Click, then move the mouse to look around&nbsp;· <kbd className="text-parchment">W A S D</kbd>{' '}
-    to walk&nbsp;· <kbd className="text-parchment">C</kbd> to kneel&nbsp;·{' '}
+    Click the room, then move the mouse to look around&nbsp;·{' '}
     <kbd className="text-parchment">Esc</kbd> to release the cursor
   </>
 );
@@ -75,6 +88,13 @@ export const App = () => {
   const pointerLocked = useUiStore((state) => state.pointerLocked);
   const kneeling = useUiStore((state) => state.kneeling);
   const toggleKneeling = useUiStore((state) => state.toggleKneeling);
+  const cameraMode = useUiStore((state) => state.cameraMode);
+  const toggleCameraMode = useUiStore((state) => state.toggleCameraMode);
+  const shelves = useShelfStore((state) => state.shelves);
+  const avatarLook = useAvatarStore((state) => state.look);
+  const sky = useSky();
+  /** The on-screen joystick or keys, read by the camera every frame. */
+  const moveIntent = useRef(createMoveIntent());
   const openOverlay = useUiStore((state) => state.openOverlay);
   const closeOverlay = useUiStore((state) => state.closeOverlay);
   const selectBook = useUiStore((state) => state.selectBook);
@@ -84,7 +104,6 @@ export const App = () => {
 
   // selectShelvedBooks derives a new array; useShallow keeps the reference stable.
   const shelvedBooks = useLibraryStore(useShallow(selectShelvedBooks));
-  const currentBook = useLibraryStore(selectCurrentlyReading);
   const selectedBook = useMemo(
     () => books.find((book) => book.id === selectedBookId),
     [books, selectedBookId],
@@ -174,8 +193,14 @@ export const App = () => {
         <CanvasErrorBoundary onError={() => setCanvasFailed(true)}>
           <LibraryCanvas lowPower={coarsePointer} paused={coarsePointer && activeTab !== 'library'}>
             <LibraryScene
-              shelvedBooks={shelvedBooks}
-              currentBook={currentBook}
+              books={books}
+              shelves={shelves}
+              sky={sky}
+              cameraMode={cameraMode}
+              avatarLook={avatarLook}
+              moveIntent={moveIntent}
+              onToggleCamera={toggleCameraMode}
+              lowPower={coarsePointer}
               selectedBookId={selectedBookId}
               justAddedId={justAddedId}
               suggestionCount={suggestionCount}
@@ -194,7 +219,12 @@ export const App = () => {
           </LibraryCanvas>
         </CanvasErrorBoundary>
       ) : (
-        <ListModeLibrary books={books} onSelectBook={selectBook} />
+        <ListModeLibrary
+          books={books}
+          shelves={shelves}
+          onSelectBook={selectBook}
+          onManageShelves={canEdit ? () => openOverlay('shelves') : undefined}
+        />
       )}
 
       <LibraryHud
@@ -209,8 +239,7 @@ export const App = () => {
         onSignOut={() => void endSession()}
         activeTab={activeTab}
         onSelectTab={selectTab}
-        kneeling={kneeling}
-        onToggleKneel={toggleKneeling}
+        onOpenAvatar={() => openOverlay('avatar')}
         hint={
           effectiveMode !== 'explore'
             ? undefined
@@ -226,7 +255,7 @@ export const App = () => {
           lockRefused
             ? 'The browser would not hand over the mouse. Click again in a moment.'
             : justAddedId
-              ? 'Shelved. It is on the shelf now.'
+              ? 'Added. It is in the library now.'
               : undefined
         }
         onAddBook={() => openOverlay('add-book')}
@@ -235,6 +264,30 @@ export const App = () => {
         onOpenHelp={() => openOverlay('help')}
         onToggleViewMode={toggleViewMode}
       />
+
+      {effectiveMode === 'explore' && (
+        <MovementPad
+          intent={moveIntent}
+          variant={navigation === 'touch' ? 'touch' : 'keys'}
+          hidden={overlayOpen || activeTab !== 'library'}
+          actions={[
+            {
+              code: 'KeyC',
+              keyLabel: 'C',
+              caption: 'Kneel',
+              active: kneeling,
+              onPress: toggleKneeling,
+            },
+            {
+              code: 'KeyV',
+              keyLabel: 'V',
+              caption: 'Camera',
+              active: cameraMode === 'third',
+              onPress: toggleCameraMode,
+            },
+          ]}
+        />
+      )}
 
       {hasLocalBooks && overlay === 'none' && (
         <div className="pointer-events-auto fixed inset-x-3 bottom-20 z-40 flex justify-center sm:bottom-6">
@@ -264,6 +317,8 @@ export const App = () => {
       {overlay === 'help' && <HelpPanel navigation={navigation} onClose={closeOverlay} />}
       {overlay === 'sign-in' && <OwnerSignIn onClose={closeOverlay} />}
       {overlay === 'local-backup' && <LocalBackupPanel onClose={closeOverlay} />}
+      {overlay === 'shelves' && <ShelvesPanel onClose={closeOverlay} />}
+      {overlay === 'avatar' && <AvatarPanel onClose={closeOverlay} />}
       {overlay === 'book-info' && selectedBook && (
         <BookInfoPanel book={selectedBook} onClose={closeOverlay} />
       )}

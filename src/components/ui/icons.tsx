@@ -92,3 +92,10 @@ export const KeyIcon = (props: IconProps) => (
     <path d="M11.3 12.7l7.3-7.3M16.4 7.6l2.2 2.2M18.9 5.1l2.1 2.1" />
   </Icon>
 );
+
+export const PersonIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <circle cx="12" cy="7.5" r="3.5" />
+    <path d="M5 20c.8-3.8 3.6-6 7-6s6.2 2.2 7 6" />
+  </Icon>
+);

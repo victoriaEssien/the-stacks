@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { isBlocked } from '@/utils/collision';
-import { DEFAULT_SHELF_CONFIG } from '@/utils/shelfLayout';
+import { CASES_PER_FACE } from '@/utils/librarySections';
 import {
-  baseRoomCapacity,
-  caseOuterDepth,
-  caseOuterWidth,
-  framedWidth,
-  furnishedCaseCount,
+  BASE_FACE_COUNT,
+  BASE_RANGES_PER_SIDE,
+  caseHeight,
+  faceSlot,
+  furnishedFaceCount,
+  hallDepth,
+  halfHorizontalFov,
   planLibrary,
-  requiredDepth,
-  spawnPoint,
-  viewingDistance,
+  rangesPerSide,
+  spawnPose,
   type Footprint,
 } from '@/utils/roomLayout';
 
@@ -18,192 +19,182 @@ const overlaps = (a: Footprint, b: Footprint) =>
   Math.abs(a.x - b.x) < a.halfWidth + b.halfWidth &&
   Math.abs(a.z - b.z) < a.halfDepth + b.halfDepth;
 
-describe('planLibrary', () => {
-  it('always produces at least one bookcase', () => {
-    expect(planLibrary(0).cases).toHaveLength(1);
-  });
+const inside = (fp: Footprint, room: { width: number; depth: number }) =>
+  fp.x - fp.halfWidth >= -room.width / 2 - 1e-9 &&
+  fp.x + fp.halfWidth <= room.width / 2 + 1e-9 &&
+  fp.z - fp.halfDepth >= -room.depth / 2 - 1e-9 &&
+  fp.z + fp.halfDepth <= room.depth / 2 + 1e-9;
 
-  it('places every case it is asked for', () => {
-    for (const count of [1, 4, 5, 10, 17, 40]) {
-      expect(planLibrary(count).cases).toHaveLength(count);
+describe('planLibrary', () => {
+  it('builds two bookcases under every shelved face', () => {
+    for (const faces of [1, 6, 9, 12, 13, 30]) {
+      const plan = planLibrary(faces);
+      expect(plan.faces).toHaveLength(faces);
+      expect(plan.cases).toHaveLength(faces * CASES_PER_FACE);
+      expect(plan.cases.map((item) => item.caseIndex)).toEqual(
+        Array.from({ length: faces * CASES_PER_FACE }, (_, index) => index),
+      );
     }
   });
 
-  it('fills the back wall before the side walls', () => {
-    const plan = planLibrary(4);
-    const backZ = plan.cases[0]!.position[2];
-    expect(plan.cases.every((item) => item.position[2] === backZ)).toBe(true);
+  it('stands the base hall three ranges a side, whatever the collection', () => {
+    expect(planLibrary(1).ranges).toHaveLength(BASE_RANGES_PER_SIDE * 2);
+    expect(planLibrary(BASE_FACE_COUNT).ranges).toHaveLength(BASE_RANGES_PER_SIDE * 2);
+  });
+
+  it('shelves the front faces, the ones seen from the doors, before any back', () => {
+    const plan = planLibrary(BASE_FACE_COUNT);
+    expect(plan.faces.every((face) => face.front)).toBe(true);
+    // Front faces look towards the entrance at +z.
     expect(plan.cases.every((item) => item.rotation[1] === 0)).toBe(true);
   });
 
-  it('turns side-wall cases to face into the room', () => {
-    const plan = planLibrary(6);
-    const turned = plan.cases.filter((item) => item.rotation[1] !== 0);
-    expect(turned.length).toBe(2);
-    expect(turned.map((item) => item.rotation[1]).sort()).toEqual(
-      [-Math.PI / 2, Math.PI / 2].sort(),
+  it('opens the backs of the ranges before it adds a range', () => {
+    expect(rangesPerSide(BASE_RANGES_PER_SIDE * 4)).toBe(BASE_RANGES_PER_SIDE);
+    expect(rangesPerSide(BASE_RANGES_PER_SIDE * 4 + 1)).toBe(BASE_RANGES_PER_SIDE + 1);
+    const plan = planLibrary(BASE_FACE_COUNT + 1);
+    const back = plan.faces.at(-1)!;
+    expect(back.front).toBe(false);
+    expect(plan.cases.filter((item) => item.faceIndex === back.faceIndex)[0]!.rotation[1]).toBe(
+      Math.PI,
     );
-    // Left-wall case sits at negative x, right-wall case at positive x.
-    expect(turned.some((item) => item.position[0] < 0)).toBe(true);
-    expect(turned.some((item) => item.position[0] > 0)).toBe(true);
   });
 
-  it('keeps the room at its base depth until the walls are full', () => {
-    expect(requiredDepth(1)).toBe(9);
-    expect(requiredDepth(10)).toBe(9);
-    expect(requiredDepth(24)).toBeGreaterThan(9);
+  it('keeps a face where it is as the hall grows, so no section ever moves', () => {
+    for (let face = 0; face < 20; face += 1) {
+      const small = planLibrary(Math.max(face + 1, 6)).faces[face]!;
+      const large = planLibrary(40).faces[face]!;
+      expect([large.side, large.rangeIndex, large.front]).toEqual([
+        small.side,
+        small.rangeIndex,
+        small.front,
+      ]);
+    }
   });
 
-  it('deepens the room rather than overlapping cases', () => {
-    const plan = planLibrary(30);
-    for (let i = 0; i < plan.cases.length; i += 1) {
-      for (let j = i + 1; j < plan.cases.length; j += 1) {
-        expect(overlaps(plan.cases[i]!.footprint, plan.cases[j]!.footprint)).toBe(false);
+  it('alternates the first faces left and right, nearest the doors first', () => {
+    expect([0, 1, 2, 3].map((face) => faceSlot(face))).toEqual([
+      { rangeIndex: 0, side: -1, front: true },
+      { rangeIndex: 0, side: 1, front: true },
+      { rangeIndex: 1, side: -1, front: true },
+      { rangeIndex: 1, side: 1, front: true },
+    ]);
+  });
+
+  it('deepens the hall only when it needs another range', () => {
+    expect(planLibrary(1).room.depth).toBe(hallDepth(BASE_RANGES_PER_SIDE));
+    expect(planLibrary(12).room.depth).toBe(hallDepth(BASE_RANGES_PER_SIDE));
+    expect(planLibrary(13).room.depth).toBeGreaterThan(hallDepth(BASE_RANGES_PER_SIDE));
+  });
+
+  it('keeps every obstacle inside the walls', () => {
+    for (const faces of [6, 13, 40]) {
+      const plan = planLibrary(faces);
+      for (const obstacle of plan.obstacles) expect(inside(obstacle, plan.room)).toBe(true);
+    }
+  });
+
+  it('never stands one piece of furniture inside another', () => {
+    const plan = planLibrary(furnishedFaceCount(3));
+    const pieces = [
+      ...plan.ranges.map((range) => range.footprint),
+      ...plan.tables.flatMap((table) => [table.footprint, ...table.chairs.map((c) => c.footprint)]),
+      plan.desk.footprint,
+      plan.deskChair.footprint,
+      ...plan.nook.armchairs.map((chair) => chair.footprint),
+      plan.nook.sideTable.footprint,
+      plan.nook.floorLamp.footprint,
+      plan.windowSeat.footprint,
+      plan.globe.footprint,
+      ...plan.plants.map((plant) => plant.footprint),
+    ];
+    for (let a = 0; a < pieces.length; a += 1) {
+      for (let b = a + 1; b < pieces.length; b += 1) {
+        expect(overlaps(pieces[a]!, pieces[b]!), `${a} overlaps ${b}`).toBe(false);
       }
     }
   });
 
-  it('keeps every case inside the room', () => {
-    const plan = planLibrary(30);
-    const halfW = plan.room.width / 2;
-    const halfD = plan.room.depth / 2;
-    for (const item of plan.cases) {
-      expect(Math.abs(item.position[0]) + item.footprint.halfWidth).toBeLessThanOrEqual(halfW);
-      expect(Math.abs(item.position[2]) + item.footprint.halfDepth).toBeLessThanOrEqual(halfD);
+  it('leaves the aisle wide enough to walk down beside the tables', () => {
+    const plan = planLibrary(BASE_FACE_COUNT);
+    const aisleEnd = Math.min(
+      ...plan.ranges.map((range) => Math.abs(range.position[0]) - range.length / 2),
+    );
+    const chairsReach = Math.max(
+      ...plan.tables.flatMap((table) =>
+        table.chairs.map((chair) => Math.abs(chair.position[0]) + chair.footprint.halfWidth),
+      ),
+    );
+    // A reader is about 0.7 m across with collision; leave a metre either side.
+    expect(aisleEnd - chairsReach).toBeGreaterThan(1);
+  });
+
+  it('leaves room to stand back from every shelved face and read it', () => {
+    const plan = planLibrary(BASE_FACE_COUNT * 2);
+    for (const face of plan.faces) {
+      const step = face.front ? 1.1 : -1.1;
+      const spot = { x: face.signPosition[0], z: face.signPosition[2] + step };
+      expect(isBlocked(spot, plan.obstacles, 0.34), `face ${face.faceIndex}`).toBe(false);
     }
   });
 
-  it('never stands furniture inside a bookcase', () => {
-    const plan = planLibrary(12);
-    const furniture = [plan.desk, plan.chair, plan.suggestionBox, ...plan.plants];
-    for (const item of furniture) {
-      for (const bookcase of plan.cases) {
-        expect(overlaps(item.footprint, bookcase.footprint)).toBe(false);
-      }
+  it('hangs every sign above its shelves', () => {
+    const plan = planLibrary(BASE_FACE_COUNT);
+    for (const face of plan.faces) expect(face.signPosition[1]).toBeGreaterThan(caseHeight());
+  });
+
+  it('puts a window over every alcove on both sides, and a big one at the end', () => {
+    const plan = planLibrary(BASE_FACE_COUNT);
+    const sides = plan.windows.filter((item) => item.wall === 'left' || item.wall === 'right');
+    // Entrance, the alcoves between three ranges, and the back: four a side.
+    expect(sides).toHaveLength((BASE_RANGES_PER_SIDE + 1) * 2);
+    expect(plan.windows.filter((item) => item.wall === 'back')).toHaveLength(1);
+    for (const item of plan.windows) {
+      expect(item.sill + item.rectHeight + item.width / 2).toBeLessThan(plan.room.height);
     }
   });
 
-  it('derives case footprints from the shelf config', () => {
-    expect(caseOuterWidth(DEFAULT_SHELF_CONFIG)).toBeCloseTo(1.68);
-    expect(caseOuterDepth(DEFAULT_SHELF_CONFIG)).toBeCloseTo(0.31);
-  });
-});
-
-describe('viewingDistance', () => {
-  /** What the camera actually takes in across, at a given distance. */
-  const framed = (distance: number, fov: number, aspect: number) =>
-    2 * distance * Math.tan(Math.atan(Math.tan((fov * Math.PI) / 360) * aspect));
-
-  it('stands back far enough to frame the width asked for', () => {
-    for (const [fov, aspect] of [
-      [62, 16 / 9],
-      [78, 390 / 844],
-      [69, 768 / 1024],
-    ]) {
-      expect(framed(viewingDistance(3.2, fov, aspect), fov, aspect)).toBeCloseTo(3.2, 6);
-    }
-  });
-
-  it('sends a phone held upright more than twice as far back as a laptop', () => {
-    const laptop = viewingDistance(3.2, 62, 16 / 9);
-    const phone = viewingDistance(3.2, 78, 390 / 844);
-    expect(phone).toBeGreaterThan(laptop * 2);
-  });
-
-  it('does not divide by a zero aspect', () => {
-    expect(Number.isFinite(viewingDistance(3.2, 62, 0))).toBe(true);
-  });
-});
-
-describe('furnishing the room', () => {
-  it('lines the walls of the base room with shelves', () => {
-    // A library is a room LINED with shelves, not storage sized to its
-    // contents. One bookcase alone in a nine metre room read as an empty room.
-    expect(baseRoomCapacity()).toBeGreaterThan(1);
-    expect(planLibrary(furnishedCaseCount(1)).cases).toHaveLength(baseRoomCapacity());
-    expect(planLibrary(furnishedCaseCount(0)).cases).toHaveLength(baseRoomCapacity());
-  });
-
-  it('fills the base room exactly, without deepening it to do so', () => {
-    // The minimum is derived from what the room already holds, so furnishing it
-    // costs no extra depth. If this fails, the two calculations have drifted.
-    expect(requiredDepth(baseRoomCapacity())).toBe(requiredDepth(1));
-  });
-
-  it('puts a case on the back wall and on both sides', () => {
-    const plan = planLibrary(furnishedCaseCount(1));
-    const rotations = new Set(plan.cases.map((item) => item.rotation[1]));
-    expect(rotations).toEqual(new Set([0, Math.PI / 2, -Math.PI / 2]));
-  });
-
-  it('gets out of the way once the collection needs more than that', () => {
-    expect(furnishedCaseCount(baseRoomCapacity() + 5)).toBe(baseRoomCapacity() + 5);
-  });
-
-  it('never returns fewer cases than the collection needs', () => {
-    for (const needed of [0, 1, 3, 10, 17, 40]) {
-      expect(furnishedCaseCount(needed)).toBeGreaterThanOrEqual(needed);
+  it('sets the side windows above the shelving, so the stacks never block the light', () => {
+    const plan = planLibrary(BASE_FACE_COUNT);
+    for (const item of plan.windows.filter((w) => w.wall !== 'back')) {
+      expect(item.sill).toBeGreaterThan(caseHeight() + 0.4);
     }
   });
 });
 
-describe('framedWidth', () => {
-  it('frames two bookcases, the narrowest view that reads as a wall of shelves', () => {
-    const plan = planLibrary(furnishedCaseCount(1));
-    expect(framedWidth(plan)).toBeCloseTo(caseOuterWidth() * 2 + 0.22, 5);
-  });
+describe('spawnPose', () => {
+  const plan = planLibrary(furnishedFaceCount(3));
+  const shapes = [16 / 9, 4 / 3, 1, 390 / 844, 844 / 390];
 
-  it('never asks for more wall than there is', () => {
-    const single = planLibrary(1);
-    expect(framedWidth(single)).toBeCloseTo(caseOuterWidth(), 5);
-  });
-});
-
-describe('spawnPoint', () => {
-  const WIDE = 1280 / 900;
-  const PORTRAIT = 390 / 780;
-  const PLAYER_RADIUS = 0.34;
-
-  it('stands the reader in the room, never inside the furniture', () => {
-    // The bug this replaced: with the walls furnished, the first case is the
-    // LEFT END of the back wall, and following the books that far put the
-    // reader among the side-wall shelves with one filling half the screen.
-    for (const aspect of [WIDE, PORTRAIT, 1, 2.4]) {
-      for (const bookOffset of [-0.8, 0, 0.8]) {
-        const plan = planLibrary(furnishedCaseCount(1));
-        const spawn = spawnPoint(plan, 62, aspect, bookOffset);
-        expect(isBlocked(spawn, plan.obstacles, PLAYER_RADIUS), `${aspect} ${bookOffset}`).toBe(
-          false,
-        );
-      }
+  it('arrives inside the doors, clear of every piece of furniture', () => {
+    for (const aspect of shapes) {
+      const pose = spawnPose(plan, 62, aspect);
+      expect(isBlocked(pose, plan.obstacles, 0.34)).toBe(false);
+      expect(pose.z).toBeLessThan(plan.room.depth / 2);
+      expect(pose.z).toBeGreaterThan(plan.room.depth / 2 - 3);
     }
   });
 
-  it('stays inside the room on every shape of screen', () => {
-    for (const aspect of [WIDE, PORTRAIT, 1, 2.4]) {
-      const plan = planLibrary(furnishedCaseCount(1));
-      const spawn = spawnPoint(plan, 62, aspect, -0.8);
-      expect(Math.abs(spawn.x)).toBeLessThan(plan.room.width / 2);
-      expect(Math.abs(spawn.z)).toBeLessThan(plan.room.depth / 2);
+  it('turns towards the first section, which stands on the left', () => {
+    expect(spawnPose(plan, 62, 16 / 9).yaw).toBeGreaterThan(0);
+  });
+
+  it('turns further on a narrow screen, where less of the hall fits across', () => {
+    expect(spawnPose(plan, 62, 390 / 844).yaw).toBeGreaterThan(spawnPose(plan, 62, 16 / 9).yaw);
+  });
+
+  it('keeps the first face of books inside the view on every screen', () => {
+    const face = plan.faces[0]!;
+    for (const aspect of shapes) {
+      const pose = spawnPose(plan, 62, aspect);
+      const toFace = Math.atan2(-(face.signPosition[0] - pose.x), -(face.signPosition[2] - pose.z));
+      expect(Math.abs(toFace - pose.yaw)).toBeLessThan(halfHorizontalFov(62, aspect));
     }
   });
 
-  it('faces the back wall from in front of it, not behind', () => {
-    const plan = planLibrary(furnishedCaseCount(1));
-    const backZ = plan.cases[0]!.position[2];
-    expect(spawnPoint(plan, 62, WIDE).z).toBeGreaterThan(backZ);
-  });
-
-  it('leans towards the books rather than sitting dead centre', () => {
-    const plan = planLibrary(furnishedCaseCount(1));
-    // Books pack from the left of the first case, which is left of centre.
-    expect(spawnPoint(plan, 62, WIDE, -0.8).x).toBeLessThan(0);
-  });
-
-  it('stands further back on a narrow screen, where less fits across', () => {
-    const plan = planLibrary(furnishedCaseCount(1));
-    const wide = spawnPoint(plan, 62, WIDE);
-    const portrait = spawnPoint(plan, 62, PORTRAIT);
-    expect(portrait.z).toBeGreaterThan(wide.z);
+  it('looks almost level, not at the floorboards', () => {
+    const pose = spawnPose(plan, 62, 16 / 9);
+    expect(pose.pitch).toBeLessThan(0);
+    expect(pose.pitch).toBeGreaterThan(-0.15);
   });
 });

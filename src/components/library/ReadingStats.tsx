@@ -9,10 +9,23 @@ export interface ReadingStatsProps {
   onClose: () => void;
 }
 
-const Stat = ({ label, value }: { label: string; value: string }) => (
-  <div className="rounded-md border border-ink-600 px-4 py-3">
+const Stat = ({
+  label,
+  value,
+  caption,
+  wide = false,
+}: {
+  label: string;
+  value: string;
+  caption?: string;
+  wide?: boolean;
+}) => (
+  <div
+    className={`rounded-md border border-ink-600 px-4 py-3 ${wide ? 'col-span-2 sm:col-span-3' : ''}`}
+  >
     <p className="text-xs uppercase tracking-wide text-parchment-dim">{label}</p>
-    <p className="font-serif text-2xl text-parchment">{value}</p>
+    <p className="truncate font-serif text-2xl text-parchment">{value}</p>
+    {caption && <p className="mt-0.5 text-xs text-parchment-dim/80">{caption}</p>}
   </div>
 );
 
@@ -22,6 +35,7 @@ const Stat = ({ label, value }: { label: string; value: string }) => (
  */
 export const ReadingStats = ({ books, placement, onClose }: ReadingStatsProps) => {
   const stats = computeStats(books);
+  const showDnf = stats.didNotFinish > 0;
 
   return (
     <Panel
@@ -32,13 +46,34 @@ export const ReadingStats = ({ books, placement, onClose }: ReadingStatsProps) =
     >
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <Stat label="Books read" value={String(stats.booksRead)} />
-        <Stat label="This year" value={String(stats.booksThisYear)} />
+        <Stat
+          label="This year"
+          value={String(stats.booksThisYear)}
+          caption={
+            stats.undatedRead > 0
+              ? `${stats.undatedRead} ${stats.undatedRead === 1 ? 'has' : 'have'} no finish date`
+              : undefined
+          }
+        />
         <Stat label="Pages" value={stats.pagesRead ? stats.pagesRead.toLocaleString() : '—'} />
         <Stat label="Average rating" value={stats.averageRating ? `${stats.averageRating}` : '—'} />
         <Stat label="Want to read" value={String(stats.wantToRead)} />
+        {/* Only when there is one: a standing "0 did not finish" reads as a
+            score to keep low, which is the opposite of the point. */}
+        {showDnf && <Stat label="Did not finish" value={String(stats.didNotFinish)} />}
+        {/* Six tiles fill two columns or three. A seventh would sit alone, so
+            the last one takes the whole row instead, and can afford the
+            author's full name while it is there. */}
         <Stat
           label="Most read"
-          value={stats.topAuthor ? stats.topAuthor.name.split(' ').slice(-1)[0]! : '—'}
+          wide={showDnf}
+          value={
+            stats.topAuthor
+              ? showDnf
+                ? stats.topAuthor.name
+                : stats.topAuthor.name.split(' ').slice(-1)[0]!
+              : '—'
+          }
         />
       </div>
 

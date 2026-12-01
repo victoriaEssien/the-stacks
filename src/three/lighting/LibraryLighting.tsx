@@ -1,65 +1,100 @@
-import type { RoomDimensions } from '@/utils/roomLayout';
+import { useLayoutEffect, useMemo } from 'react';
+import * as THREE from 'three';
+import type { SkyLook } from '@/models';
+import type { LibraryPlan } from '@/utils/roomLayout';
 import { PALETTE } from '../materials/palette';
 
 export interface LibraryLightingProps {
-  room: RoomDimensions;
-  /** Where the window is, so its cool fill comes from the right direction. */
-  windowPosition?: [number, number, number];
+  plan: LibraryPlan;
+  look: SkyLook;
+  /** Unit vector from the room towards the sun or moon. */
+  lightDirection: [number, number, number];
+  /** Smaller shadow map on a phone. */
+  lowPower?: boolean;
 }
 
 /**
- * Warm, low-contrast lighting - but bright enough to READ by. A library the
- * reader cannot see their books in is atmospheric and useless.
+ * Daylight through the windows, lamplight inside.
  *
- * ONE shadow-casting light - shadow maps are the
- * most expensive thing in a scene this size, and a second one buys almost
- * nothing in a room lit mainly by lamps.
+ * ONE shadow-casting light, and it is the sky: the sun by day and the moon by
+ * night, shining in through the openings in the walls. The walls and ceiling
+ * cast its shadows, so what reaches the floor is a pool of light the shape of
+ * each window, sliding across the boards as the day goes on. The lamps are
+ * point lights without shadows - shadow maps are the most expensive thing in
+ * a scene this size, and a second one buys little in a room lit this way.
+ *
+ * The lamps themselves are counted: a desk lamp, a floor lamp and one light
+ * per chandelier, capped by the plan. Bulbs and glowing glass are emissive and
+ * cost nothing.
  */
 export const LibraryLighting = ({
-  room,
-  windowPosition = [-room.width / 2 + 0.2, 1.7, room.depth / 2 - 1.6],
+  plan,
+  look,
+  lightDirection,
+  lowPower = false,
 }: LibraryLightingProps) => {
-  const front = room.depth / 2;
+  const { room } = plan;
+  const sun = useMemo(() => new THREE.DirectionalLight(), []);
+
+  useLayoutEffect(() => {
+    const distance = 30;
+    sun.position.set(
+      lightDirection[0] * distance,
+      lightDirection[1] * distance,
+      lightDirection[2] * distance,
+    );
+    sun.target.position.set(0, 0, 0);
+    sun.target.updateMatrixWorld();
+  }, [sun, lightDirection]);
+
+  useLayoutEffect(() => {
+    const half = Math.max(room.width, room.depth) / 2 + 2;
+    const camera = sun.shadow.camera;
+    camera.left = -half;
+    camera.right = half;
+    camera.top = half;
+    camera.bottom = -half;
+    camera.near = 5;
+    camera.far = 60;
+    camera.updateProjectionMatrix();
+    sun.shadow.mapSize.set(lowPower ? 1024 : 2048, lowPower ? 1024 : 2048);
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.03;
+    sun.shadow.map?.dispose();
+    sun.shadow.map = null;
+  }, [sun, room.width, room.depth, lowPower]);
+
+  const lamp = PALETTE.lampWarm;
+  const chandelier = 9 * look.lampIntensity;
 
   return (
     <>
-      <ambientLight intensity={0.75} color="#ffd9b0" />
-      <hemisphereLight args={['#ffdcb4', '#3a2c20', 0.8]} />
-
-      {/* Main warm key light, roughly where the desk lamp sits. */}
-      <pointLight
-        position={[1.6, 1.55, front - 2.2]}
-        intensity={16}
-        distance={14}
-        decay={2}
-        color={PALETTE.lampWarm}
-        castShadow
-        shadow-mapSize={[1024, 1024]}
-        shadow-bias={-0.0005}
+      <ambientLight intensity={look.ambientIntensity} color={look.ambientColor} />
+      <hemisphereLight
+        args={[look.hemisphereSky, look.hemisphereGround, look.hemisphereIntensity]}
       />
 
-      {/* Cool spill from the window, so the room is not monochrome. */}
-      <pointLight position={windowPosition} intensity={4} distance={9} decay={2} color="#b8d0ff" />
+      <primitive object={sun} intensity={look.sunIntensity} color={look.sunColor} castShadow />
+      <primitive object={sun.target} />
 
-      {/* The stacks are the point of the room, and they sit furthest from the
-          desk lamp - without this they fall away into the dark. */}
+      {plan.chandeliers.map((position, index) => (
+        <pointLight
+          key={index}
+          position={[position[0], position[1] - 0.3, position[2]]}
+          intensity={chandelier}
+          distance={11}
+          decay={1.6}
+          color={lamp}
+        />
+      ))}
+
+      {/* The reading nook's standard lamp. */}
       <pointLight
-        position={[0, 2.2, -room.depth / 2 + 1.6]}
-        intensity={11}
-        distance={11}
+        position={[plan.nook.floorLamp.position[0], 1.5, plan.nook.floorLamp.position[2]]}
+        intensity={2.6 * look.lampIntensity}
+        distance={5}
         decay={2}
-        color="#ffcf9b"
-      />
-
-      {/* Gentle wash down the length of the stacks. */}
-      <spotLight
-        position={[0, room.height - 0.3, front - 2]}
-        angle={1}
-        penumbra={0.9}
-        intensity={13}
-        distance={Math.max(16, room.depth * 1.8)}
-        decay={2}
-        color="#ffca8f"
+        color={lamp}
       />
     </>
   );

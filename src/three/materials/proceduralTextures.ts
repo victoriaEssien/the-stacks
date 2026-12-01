@@ -171,38 +171,103 @@ export const plasterTexture = (base: string): THREE.Texture => {
   return texture;
 };
 
-/** A dusk sky for the window: gradient, a moon, a scatter of stars. */
-export const duskSkyTexture = (): THREE.Texture => {
-  const key = 'sky';
+/**
+ * Wainscot: wood with a run of raised panels, so the lower wall reads as
+ * joinery rather than as a brown stripe. One tile is one panel, so the caller
+ * sets the repeat to however many panels the run is long.
+ */
+export const panelTexture = (base: string): THREE.Texture => {
+  const key = `panel:${base}`;
   const existing = TEXTURES.get(key);
   if (existing) return existing;
 
-  const width = 256;
-  const height = 320;
+  const size = 256;
+  const canvas = canvasFor(size);
+  const context = canvas.getContext('2d')!;
+  drawWood(context, size, base, `${base}-panel`);
+
+  // The stile and rail frame round the panel, a shade lighter.
+  const frame = size * 0.12;
+  context.fillStyle = 'rgba(255,225,185,0.07)';
+  context.fillRect(0, 0, size, frame);
+  context.fillRect(0, size - frame, size, frame);
+  context.fillRect(0, 0, frame, size);
+  context.fillRect(size - frame, 0, frame, size);
+
+  // A bevel: light catches the top and left edges of the raised field, the
+  // bottom and right fall into shade.
+  const inner = frame + size * 0.04;
+  context.lineWidth = size * 0.03;
+  context.strokeStyle = 'rgba(255,230,190,0.16)';
+  context.beginPath();
+  context.moveTo(inner, size - inner);
+  context.lineTo(inner, inner);
+  context.lineTo(size - inner, inner);
+  context.stroke();
+  context.strokeStyle = 'rgba(20,10,4,0.4)';
+  context.beginPath();
+  context.moveTo(size - inner, inner);
+  context.lineTo(size - inner, size - inner);
+  context.lineTo(inner, size - inner);
+  context.stroke();
+
+  const texture = finish(canvas, 1, true);
+  TEXTURES.set(key, texture);
+  return texture;
+};
+
+/**
+ * A globe's map: an ocean and a few soft continents. Invented on purpose -
+ * nobody inspects a globe across a reading room, and a real map would be an
+ * asset to ship.
+ */
+export const globeTexture = (): THREE.Texture => {
+  const key = 'globe';
+  const existing = TEXTURES.get(key);
+  if (existing) return existing;
+
+  const width = 512;
+  const height = 256;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext('2d')!;
-
-  const gradient = context.createLinearGradient(0, 0, 0, height);
-  gradient.addColorStop(0, '#101a2c');
-  gradient.addColorStop(0.55, '#26364d');
-  gradient.addColorStop(1, '#5a5570');
-  context.fillStyle = gradient;
+  context.fillStyle = '#5f7f86';
   context.fillRect(0, 0, width, height);
 
-  for (let i = 0; i < 60; i += 1) {
-    const y = rand('stars', i + 300) * height * 0.7;
-    context.fillStyle = `rgba(255,250,235,${0.15 + rand('stars', i) * 0.5})`;
-    context.fillRect(rand('stars', i + 100) * width, y, 1.4, 1.4);
+  for (let i = 0; i < 9; i += 1) {
+    const cx = rand('globe', i) * width;
+    const cy = height * (0.2 + rand('globe', i + 20) * 0.6);
+    context.fillStyle = i % 3 === 0 ? '#c9b07a' : '#b7a06c';
+    for (let j = 0; j < 7; j += 1) {
+      context.beginPath();
+      context.ellipse(
+        cx + (rand('globe', i * 10 + j) - 0.5) * 70,
+        cy + (rand('globe', i * 10 + j + 5) - 0.5) * 40,
+        12 + rand('globe', i * 7 + j) * 30,
+        8 + rand('globe', i * 3 + j) * 18,
+        rand('globe', j) * Math.PI,
+        0,
+        Math.PI * 2,
+      );
+      context.fill();
+    }
   }
-
-  const moon = context.createRadialGradient(190, 70, 4, 190, 70, 44);
-  moon.addColorStop(0, 'rgba(255,248,225,0.95)');
-  moon.addColorStop(0.25, 'rgba(255,244,215,0.35)');
-  moon.addColorStop(1, 'rgba(255,244,215,0)');
-  context.fillStyle = moon;
-  context.fillRect(120, 0, 150, 150);
+  // Lines of longitude and latitude, faint.
+  context.strokeStyle = 'rgba(60,40,20,0.25)';
+  context.lineWidth = 1;
+  for (let x = 0; x <= width; x += width / 12) {
+    context.beginPath();
+    context.moveTo(x, 0);
+    context.lineTo(x, height);
+    context.stroke();
+  }
+  for (let y = 0; y <= height; y += height / 6) {
+    context.beginPath();
+    context.moveTo(0, y);
+    context.lineTo(width, y);
+    context.stroke();
+  }
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
