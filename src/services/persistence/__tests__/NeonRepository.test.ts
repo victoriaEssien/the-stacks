@@ -86,6 +86,15 @@ describe('rows', () => {
     expect(row.favorite_quote).toBeNull();
   });
 
+  it('passes a text[] column through as an array, both ways', () => {
+    // `shelf_ids` is a Postgres array, and the Data API speaks JSON arrays for
+    // it. Nothing converts it, so nothing may start to.
+    const onShelves = { ...BOOK, shelfIds: ['shelf_a', 'shelf_b'] };
+    expect(toRow(onShelves).shelf_ids).toEqual(['shelf_a', 'shelf_b']);
+    expect(fromRow(toRow(onShelves) as Record<string, unknown>)).toEqual(onShelves);
+    expect(fromRow({ ...toRow(BOOK), shelf_ids: [] }).shelfIds).toEqual([]);
+  });
+
   it('treats a null column as an absent optional field', () => {
     const entity = fromRow({ id: 'x', title: 'T', status: 'read', thoughts: null });
     expect('thoughts' in entity).toBe(false);

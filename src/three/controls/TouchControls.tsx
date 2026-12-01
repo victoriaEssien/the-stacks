@@ -2,8 +2,10 @@ import { useEffect, useRef, type RefObject } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clampToRoom, moveWithCollisions } from '@/utils/collision';
-import { eyeHeightFor, paceFor, STANDING_EYE_HEIGHT, stepPosture } from '@/utils/posture';
-import type { Footprint } from '@/utils/roomLayout';
+import type { CameraMode } from '@/stores/uiStore';
+import type { Blocker } from '@/utils/followCamera';
+import { paceFor, STANDING_EYE_HEIGHT, stepPosture } from '@/utils/posture';
+import type { Footprint, RoomDimensions, SpawnPose } from '@/utils/roomLayout';
 import {
   clampPitch,
   DRAG_SLOP_PX,
@@ -14,6 +16,9 @@ import {
   travelBetween,
   type Point2D,
 } from '@/utils/touchGestures';
+import type { BodyState } from '../avatar/body';
+import { placeCamera, turnBody, type RigState } from './cameraRig';
+import type { MoveIntent } from './moveIntent';
 import type { TouchNavState } from './touchNav';
 
 export interface TouchControlsProps {
@@ -24,13 +29,21 @@ export interface TouchControlsProps {
   /** Down at the lower shelves. The camera eases there rather than cutting. */
   kneeling?: boolean;
   /** The walls the reader is kept inside. */
-  room: { width: number; depth: number };
+  room: RoomDimensions;
   /** Furniture the reader cannot walk through. */
   obstacles?: readonly Footprint[];
   /** How wide the reader is, for collision purposes. */
   radius?: number;
-  /** Where the reader starts. Applied once, on mount. */
-  spawn?: { x: number; z: number };
+  /** Where the reader starts and which way they look. Applied once, on mount. */
+  spawn?: SpawnPose;
+  /** Where the reader is. Written here every frame; read by the avatar. */
+  body: RefObject<BodyState>;
+  rig: RefObject<RigState>;
+  cameraMode?: CameraMode;
+  /** What the third-person camera cannot pass through. */
+  blockers?: readonly Blocker[];
+  /** The on-screen joystick. */
+  moveIntent?: RefObject<MoveIntent>;
   /** Shared with whatever the reader can tap to walk to. */
   nav: RefObject<TouchNavState>;
   reducedMotion?: boolean;
@@ -73,6 +86,11 @@ export const TouchControls = ({
   radius = 0.34,
   spawn,
   nav,
+  body,
+  rig,
+  cameraMode = 'first',
+  blockers = [],
+  moveIntent,
   reducedMotion = false,
 }: TouchControlsProps) => {
   const camera = useThree((state) => state.camera) as THREE.PerspectiveCamera;
@@ -109,9 +127,16 @@ export const TouchControls = ({
   useEffect(() => {
     if (spawned.current) return;
     spawned.current = true;
-    look.current.setFromQuaternion(camera.quaternion);
-    if (spawn) camera.position.set(spawn.x, eyeHeight, spawn.z);
-  }, [camera, eyeHeight, spawn]);
+    if (!spawn) {
+      look.current.setFromQuaternion(camera.quaternion);
+      return;
+    }
+    look.current.set(spawn.pitch, spawn.yaw, 0, 'YXZ');
+    body.current.x = spawn.x;
+    body.current.z = spawn.z;
+    body.current.heading = spawn.yaw;
+    camera.position.set(spawn.x, eyeHeight, spawn.z);
+  }, [body, camera, eyeHeight, spawn]);
 
   // Let go of everything the moment a panel opens: a finger lifted over a
   // dialog never sends its pointerup here.
@@ -200,7 +225,9 @@ export const TouchControls = ({
 
     // Every frame, not only while walking: the reader kneels where they stand.
     posture.current = stepPosture(posture.current, kneeling, delta, reducedMotion);
-    camera.position.y = eyeHeightFor(posture.current, eyeHeight);
+    const self = body.current;
+    self.posture = posture.current;
+    const from = { x: self.x, z: self.z };
 
     const destination = nav.current.destination;
 
@@ -222,36 +249,61 @@ export const TouchControls = ({
       ring.visible = ringLife.current > 0;
     }
 
-    if (!destination) return;
+    let next = from;
+    const pace = WALK_SPEED * paceFor(posture.current);
+    const intent = moveIntent?.current;
+    const pushed = enabled && intent ? Math.min(1, Math.hypot(intent.x, intent.y)) : 0;
 
-    const from = { x: camera.position.x, z: camera.position.z };
-    const remaining = Math.hypot(destination.x - from.x, destination.z - from.z);
-    if (remaining < ARRIVE_EPSILON) {
+    if (pushed > 0.01 && intent) {
+      // The joystick wins over a tap still in progress: the thumb is the
+      // reader changing their mind.
       nav.current.destination = null;
-      return;
+      const yaw = look.current.y;
+      const forwardX = -Math.sin(yaw);
+      const forwardZ = -Math.cos(yaw);
+      const step = (pace * delta) / Math.max(1, Math.hypot(intent.x, intent.y));
+      const wanted = clampToRoom(
+        {
+          x: from.x + (forwardX * intent.y - forwardZ * intent.x) * step,
+          z: from.z + (forwardZ * intent.y + forwardX * intent.x) * step,
+        },
+        room,
+        radius,
+      );
+      next = moveWithCollisions(from, wanted, obstacles, radius);
+    } else if (destination) {
+      const remaining = Math.hypot(destination.x - from.x, destination.z - from.z);
+      if (remaining < ARRIVE_EPSILON) {
+        nav.current.destination = null;
+      } else {
+        // Eases out over the last metre or so, but never travels faster than
+        // a walk - otherwise a tap across the room starts as a lurch.
+        const eased = reducedMotion
+          ? remaining
+          : remaining * (1 - Math.exp(-ARRIVE_DAMPING * delta));
+        const scale = Math.min(eased, pace * delta) / remaining;
+        const wanted = clampToRoom(
+          {
+            x: from.x + (destination.x - from.x) * scale,
+            z: from.z + (destination.z - from.z) * scale,
+          },
+          room,
+          radius,
+        );
+        next = moveWithCollisions(from, wanted, obstacles, radius);
+        // Something is in the way. Give up rather than grinding against it
+        // for as long as the destination stands.
+        if (Math.hypot(next.x - from.x, next.z - from.z) < STUCK_EPSILON) {
+          nav.current.destination = null;
+        }
+      }
     }
 
-    // Eases out over the last metre or so, but never travels faster than a
-    // walk - otherwise a tap across the room starts as a lurch.
-    const eased = reducedMotion ? remaining : remaining * (1 - Math.exp(-ARRIVE_DAMPING * delta));
-    const scale = Math.min(eased, WALK_SPEED * paceFor(posture.current) * delta) / remaining;
-
-    const wanted = clampToRoom(
-      {
-        x: from.x + (destination.x - from.x) * scale,
-        z: from.z + (destination.z - from.z) * scale,
-      },
-      room,
-      radius,
-    );
-    const next = moveWithCollisions(from, wanted, obstacles, radius);
-    camera.position.set(next.x, camera.position.y, next.z);
-
-    // Something is in the way. Give up rather than grinding against it for as
-    // long as the destination stands.
-    if (Math.hypot(next.x - from.x, next.z - from.z) < STUCK_EPSILON) {
-      nav.current.destination = null;
-    }
+    self.speed = Math.hypot(next.x - from.x, next.z - from.z) / Math.max(delta, 1e-4);
+    self.x = next.x;
+    self.z = next.z;
+    turnBody(self, cameraMode, look.current.y, next.x - from.x, next.z - from.z, delta);
+    placeCamera(camera, self, cameraMode, rig.current, room, blockers, delta, eyeHeight);
   });
 
   return (

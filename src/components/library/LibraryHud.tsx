@@ -6,8 +6,8 @@ import {
   Fab,
   HelpIcon,
   KeyIcon,
-  KneelIcon,
   MailIcon,
+  PersonIcon,
   PlusIcon,
   StarIcon,
   Toast,
@@ -49,9 +49,8 @@ export interface LibraryHudProps {
   /** Which tab is lit. Only meaningful when `compact`. */
   activeTab?: HudTab;
   onSelectTab?: (tab: HudTab) => void;
-  /** Down at the lower shelves. Only offered as a button when `compact`. */
-  kneeling?: boolean;
-  onToggleKneel?: () => void;
+  /** Opens the avatar panel. Offered wherever the room is. */
+  onOpenAvatar?: () => void;
   onAddBook: () => void;
   onOpenSuggestions: () => void;
   onOpenStats: () => void;
@@ -114,28 +113,6 @@ const Segment = ({
 );
 
 /**
- * Kneeling, on touch. A button because no gesture says "get down": a drag
- * already looks and a pinch already leans in. It sits opposite the add button,
- * under the other thumb. A pointer kneels with C instead, and could not click
- * this anyway while the room holds the mouse.
- */
-const KneelToggle = ({ pressed, onClick }: { pressed: boolean; onClick: () => void }) => (
-  <button
-    type="button"
-    aria-pressed={pressed}
-    onClick={onClick}
-    className={`pointer-events-auto flex min-h-11 items-center gap-1.5 rounded-full border px-4 text-sm backdrop-blur-sm transition-colors ${
-      pressed
-        ? 'border-brass bg-brass text-ink-900'
-        : 'border-ink-600/70 bg-ink-800/70 text-parchment'
-    }`}
-  >
-    <KneelIcon className="h-4.5 w-4.5" />
-    Kneel
-  </button>
-);
-
-/**
  * Everything overlaid on the scene. `pointer-events-none` on the wrapper so the
  * 3D canvas keeps receiving clicks everywhere the HUD is not.
  *
@@ -159,8 +136,7 @@ export const LibraryHud = ({
   onSignOut,
   activeTab = 'library',
   onSelectTab,
-  kneeling = false,
-  onToggleKneel,
+  onOpenAvatar,
   onAddBook,
   onOpenSuggestions,
   onOpenStats,
@@ -170,7 +146,9 @@ export const LibraryHud = ({
   // The other tabs bring their own header and own the screen; the room's
   // floating chrome would sit on top of it.
   const onLibrary = !compact || activeTab === 'library';
-  const kneel = compact && viewMode === 'explore' ? onToggleKneel : undefined;
+  const inRoom = viewMode === 'explore';
+  /** Quiet buttons still sit over the room, so they get a backing to stay legible on light wood. */
+  const backed = 'border border-ink-600/70 bg-ink-800/70 backdrop-blur-sm';
 
   return (
     <div className="inset-safe pointer-events-none fixed inset-0 z-30">
@@ -202,6 +180,16 @@ export const LibraryHud = ({
                     />
                   </div>
                 )}
+                {inRoom && onOpenAvatar && (
+                  <Button
+                    variant="quiet"
+                    aria-label="Your avatar"
+                    onClick={onOpenAvatar}
+                    className="rounded-full border border-ink-600/70 bg-ink-800/70 backdrop-blur-sm"
+                  >
+                    <PersonIcon className="h-4.5 w-4.5" />
+                  </Button>
+                )}
                 {signedIn && (
                   <Button
                     variant="quiet"
@@ -232,17 +220,27 @@ export const LibraryHud = ({
                   Suggestions{suggestionCount > 0 ? ` · ${suggestionCount}` : ''}
                 </Button>
                 <Button onClick={onOpenStats}>Reading</Button>
+                {inRoom && onOpenAvatar && (
+                  <Button variant="quiet" className={backed} onClick={onOpenAvatar}>
+                    Avatar
+                  </Button>
+                )}
                 {canUse3D && (
-                  <Button variant="quiet" onClick={onToggleViewMode}>
+                  <Button variant="quiet" className={backed} onClick={onToggleViewMode}>
                     {viewMode === 'explore' ? 'List view' : 'Walk around'}
                   </Button>
                 )}
                 {signedIn && (
-                  <Button variant="quiet" onClick={onSignOut}>
+                  <Button variant="quiet" className={backed} onClick={onSignOut}>
                     Sign out
                   </Button>
                 )}
-                <Button variant="quiet" aria-label="How this works" onClick={onOpenHelp}>
+                <Button
+                  variant="quiet"
+                  className={backed}
+                  aria-label="How this works"
+                  onClick={onOpenHelp}
+                >
                   ?
                 </Button>
               </nav>
@@ -252,26 +250,37 @@ export const LibraryHud = ({
           <div />
         )}
 
+        {/* On touch, whatever the room is saying goes up under the header,
+            clear of the joystick and the action buttons at the bottom. */}
+        {compact && (notice || (onLibrary && hint)) && (
+          <div className="mt-3 flex flex-1 flex-col items-center gap-2">
+            {notice && <Toast message={notice} />}
+            {onLibrary && hint && (
+              <p className="max-w-md rounded-full border border-ink-600/70 bg-ink-800/70 px-4 py-2 text-center text-xs text-parchment-dim backdrop-blur-sm">
+                {hint}
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Everything that belongs at the bottom, stacked: the tab bar sits
             under the thumb, the create action clear of it, and whatever the
             room is saying above both rather than stranded mid-view. */}
         <div className="flex flex-col items-center gap-2">
-          {notice && <Toast message={notice} />}
+          {!compact && notice && <Toast message={notice} />}
 
-          {onLibrary && hint && (
+          {!compact && onLibrary && hint && (
             <p className="max-w-md rounded-full border border-ink-600/70 bg-ink-800/70 px-4 py-2 text-center text-xs text-parchment-dim backdrop-blur-sm">
               {hint}
             </p>
           )}
 
-          {compact && onLibrary && (kneel || canEdit) && (
-            <div className="flex w-full items-center justify-between px-1 pb-1">
-              {kneel ? <KneelToggle pressed={kneeling} onClick={kneel} /> : <span />}
-              {canEdit && (
-                <Fab label="Add a book" onClick={onAddBook}>
-                  <PlusIcon className="h-6 w-6" />
-                </Fab>
-              )}
+          {/* Kneel and Camera belong to the movement pad, beside the joystick. */}
+          {compact && onLibrary && canEdit && (
+            <div className="flex w-full items-center justify-end px-1 pb-1">
+              <Fab label="Add a book" onClick={onAddBook}>
+                <PlusIcon className="h-6 w-6" />
+              </Fab>
             </div>
           )}
 

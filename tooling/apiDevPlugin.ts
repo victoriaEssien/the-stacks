@@ -25,14 +25,27 @@ import { loadEnv, type Plugin, type ViteDevServer } from 'vite';
 import type * as EndpointsModule from '../src/services/books/endpoints.ts';
 import type * as CoverProxyModule from '../src/services/books/coverProxy.ts';
 import type * as SearchProxyModule from '../src/services/books/searchProxy.ts';
+import type * as WeatherEndpointsModule from '../src/services/weather/endpoints.ts';
+import type * as WeatherProxyModule from '../src/services/weather/weatherProxy.ts';
 
 const ENDPOINTS = '/src/services/books/endpoints.ts';
 const COVER = '/src/services/books/coverProxy.ts';
 const SEARCH = '/src/services/books/searchProxy.ts';
+const WEATHER_ENDPOINTS = '/src/services/weather/endpoints.ts';
+const WEATHER = '/src/services/weather/weatherProxy.ts';
 
 type Endpoints = typeof EndpointsModule;
 type CoverProxy = typeof CoverProxyModule;
 type SearchProxy = typeof SearchProxyModule;
+type WeatherEndpoints = typeof WeatherEndpointsModule;
+type WeatherProxy = typeof WeatherProxyModule;
+
+/** The server-only variables, read the way the deployed functions read `process.env`. */
+interface ServerEnv {
+  apiKey?: string;
+  latitude?: string;
+  longitude?: string;
+}
 
 const load = async <T>(server: ViteDevServer, id: string): Promise<T> =>
   (await server.ssrLoadModule(id)) as unknown as T;
@@ -42,9 +55,10 @@ const dispatch = async (
   server: ViteDevServer,
   request: Request,
   pathname: string,
-  apiKey: string | undefined,
+  env: ServerEnv,
 ): Promise<Response | undefined> => {
   const { COVER_PROXY_PATH, SEARCH_PROXY_PATH } = await load<Endpoints>(server, ENDPOINTS);
+  const { WEATHER_ENDPOINT } = await load<WeatherEndpoints>(server, WEATHER_ENDPOINTS);
 
   if (pathname === COVER_PROXY_PATH) {
     const { handleCoverRequest } = await load<CoverProxy>(server, COVER);
@@ -53,14 +67,19 @@ const dispatch = async (
 
   if (pathname === SEARCH_PROXY_PATH) {
     const { respondWithSearch } = await load<SearchProxy>(server, SEARCH);
-    return respondWithSearch(request, { apiKey });
+    return respondWithSearch(request, { apiKey: env.apiKey });
+  }
+
+  if (pathname === WEATHER_ENDPOINT) {
+    const { respondWithWeather } = await load<WeatherProxy>(server, WEATHER);
+    return respondWithWeather(request, { latitude: env.latitude, longitude: env.longitude });
   }
 
   return undefined;
 };
 
 export const apiDevPlugin = (): Plugin => {
-  let apiKey: string | undefined;
+  const env: ServerEnv = {};
 
   return {
     name: 'the-stacks:api-dev',
@@ -71,12 +90,22 @@ export const apiDevPlugin = (): Plugin => {
       // otherwise expose it, and the dev server has to read it the way the
       // deployed function reads `process.env`.
       const loaded = loadEnv(config.mode, config.envDir, '');
-      apiKey = loaded.GOOGLE_BOOKS_API_KEY?.trim() || undefined;
+      env.apiKey = loaded.GOOGLE_BOOKS_API_KEY?.trim() || undefined;
+      // Same for the library's location, which must never be a `VITE_` one
+      // either: it would be in the bundle for anyone to read.
+      env.latitude = loaded.LIBRARY_LATITUDE?.trim() || undefined;
+      env.longitude = loaded.LIBRARY_LONGITUDE?.trim() || undefined;
 
-      if (!apiKey) {
+      if (!env.apiKey) {
         config.logger.warn(
           '[api-dev] GOOGLE_BOOKS_API_KEY is not set, so /api/search will ask ' +
             'Google unkeyed and be rate limited by IP.',
+        );
+      }
+
+      if (!env.latitude || !env.longitude) {
+        config.logger.info(
+          "[api-dev] LIBRARY_LATITUDE / LIBRARY_LONGITUDE are not set, so the windows will follow this computer's clock with clear skies.",
         );
       }
     },
@@ -105,7 +134,7 @@ export const apiDevPlugin = (): Plugin => {
               server,
               new Request(url.href, { headers }),
               url.pathname,
-              apiKey,
+              env,
             );
             if (!response) {
               next();

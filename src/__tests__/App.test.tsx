@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { App } from '@/App';
 import type { Book } from '@/models';
@@ -61,17 +61,19 @@ describe('App', () => {
   });
 
   it('marks a book that has not been read, so a visitor does not assume it was', async () => {
-    // The shelf is public and lists every status, unlike the room. Without this
-    // label an unstarted book looks exactly like a finished one.
+    // The shelf is public and lists every status. Without this label an
+    // unstarted book looks exactly like a finished one.
     const wanted = { ...BOOK, id: 'book_2', title: 'Still On The Pile', status: 'want_to_read' };
     localStorage.setItem('the-stacks:books:v1', JSON.stringify([BOOK, wanted]));
 
     render(<App />);
     expect(await screen.findByText('Still On The Pile')).toBeTruthy();
-    expect(screen.getByText('Want to read')).toBeTruthy();
+    // The filter row above has chips with the same words, so look in the grid.
+    const grid = within(screen.getByRole('list'));
+    expect(grid.getByText('Want to read')).toBeTruthy();
 
     // The finished one carries no badge; `read` is what a visitor assumes.
-    expect(screen.queryByText('Read')).toBeNull();
+    expect(grid.queryByText('Read')).toBeNull();
     expect(screen.getByText('1 book read')).toBeTruthy();
   });
 

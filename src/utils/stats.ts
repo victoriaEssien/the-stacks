@@ -2,11 +2,19 @@ import type { Book } from '@/models';
 
 export interface ReadingStats {
   booksRead: number;
+  /** Read books with a finish date in this calendar year. */
   booksThisYear: number;
+  /**
+   * Read books with no usable finish date, so `booksThisYear` cannot place
+   * them. Reported rather than guessed at: a year count of 1 beside 25 books
+   * read looks like a bug unless it says why.
+   */
+  undatedRead: number;
   pagesRead: number;
   averageRating?: number;
   currentlyReading: Book[];
   wantToRead: number;
+  didNotFinish: number;
   topAuthor?: { name: string; count: number };
 }
 
@@ -32,6 +40,7 @@ export const computeStats = (books: Book[], now = new Date()): ReadingStats => {
   return {
     booksRead: read.length,
     booksThisYear: read.filter((book) => finishedYear(book) === now.getFullYear()).length,
+    undatedRead: read.filter((book) => finishedYear(book) === undefined).length,
     pagesRead: read.reduce((total, book) => total + (book.pageCount ?? 0), 0),
     averageRating:
       rated.length > 0
@@ -43,6 +52,7 @@ export const computeStats = (books: Book[], now = new Date()): ReadingStats => {
         : undefined,
     currentlyReading: books.filter((book) => book.status === 'reading'),
     wantToRead: books.filter((book) => book.status === 'want_to_read').length,
+    didNotFinish: books.filter((book) => book.status === 'dnf').length,
     topAuthor: topName ? { name: topName, count: topCount ?? 0 } : undefined,
   };
 };

@@ -1,4 +1,4 @@
-import { isBook, isSuggestion, type Book, type Suggestion } from '@/models';
+import { isBook, isShelf, isSuggestion, type Book, type Shelf, type Suggestion } from '@/models';
 import { neonClient } from '@/services/neon';
 import { storageKey } from './keys';
 import { LocalStorageRepository } from './LocalStorageRepository';
@@ -6,7 +6,7 @@ import { NeonRepository } from './NeonRepository';
 import type { Repository } from './types';
 
 /**
- * The app's two collections, chosen by configuration.
+ * The app's collections, chosen by configuration.
  *
  * With `VITE_NEON_URL` set the library is shared and a visitor can see
  * it; without it everything stays in this browser. Callers are unaffected
@@ -22,5 +22,10 @@ const suggestionStore: Repository<Suggestion> = client
   ? new NeonRepository<Suggestion>('suggestions', isSuggestion, client)
   : new LocalStorageRepository<Suggestion>(storageKey('suggestions'), isSuggestion);
 
+const shelfStore: Repository<Shelf> = client
+  ? new NeonRepository<Shelf>('shelves', isShelf, client)
+  : new LocalStorageRepository<Shelf>(storageKey('shelves'), isShelf);
+
 export const bookRepository = bookStore;
 export const suggestionRepository = suggestionStore;
+export const shelfRepository = shelfStore;

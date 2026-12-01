@@ -49,4 +49,32 @@ describe('computeStats', () => {
     );
     expect(stats.booksThisYear).toBe(1);
   });
+
+  it('says how many read books the year count could not place', () => {
+    // The real library: 25 read, one with a date. "This year: 1" is only
+    // honest beside "24 have no finish date".
+    const stats = computeStats(
+      [
+        book({ id: '1', dateFinished: '2026-03-04' }),
+        book({ id: '2' }),
+        book({ id: '3', dateFinished: 'not a date' }),
+        book({ id: '4', status: 'reading' }),
+      ],
+      new Date('2026-09-01'),
+    );
+    expect(stats.booksThisYear).toBe(1);
+    expect(stats.undatedRead).toBe(2);
+  });
+
+  it('counts books set aside unfinished apart from the ones read', () => {
+    const stats = computeStats([
+      book({ id: '1' }),
+      book({ id: '2', status: 'dnf', pageCount: 300, rating: 1 }),
+    ]);
+    expect(stats.didNotFinish).toBe(1);
+    expect(stats.booksRead).toBe(1);
+    // A book put down is not a book read: its pages and rating stay out.
+    expect(stats.pagesRead).toBe(0);
+    expect(stats.averageRating).toBeUndefined();
+  });
 });

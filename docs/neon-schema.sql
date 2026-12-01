@@ -36,7 +36,8 @@ create table if not exists books (
   preview_url      text,
   date_started     date,
   date_finished    date,
-  status           text not null check (status in ('read', 'reading', 'want_to_read')),
+  -- 'dnf' is "did not finish". Kept in step with the constraint re-added below.
+  status           text not null check (status in ('read', 'reading', 'want_to_read', 'dnf')),
   -- Half steps, not an integer: the model documents 0.5 to 5.
   rating           numeric(2, 1)
                    check (rating in (0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5)),
@@ -45,11 +46,36 @@ create table if not exists books (
   would_recommend  boolean,
   source           text,
   source_id        text,
+  -- The reader's own shelves this book is on (`shelves.id`). No foreign key:
+  -- an array cannot carry one, and the app treats an id with no shelf as absent.
+  shelf_ids        text[],
   created_at       timestamptz not null default now(),
   updated_at       timestamptz not null default now()
 );
 
 create index if not exists books_status_idx on books (status);
+
+-- For a books table created before these existed. `create table if not exists`
+-- leaves an existing table exactly as it was, so the new status and column have
+-- to be applied to it separately. Both statements are no-ops on a fresh table.
+-- The check is dropped and re-added rather than altered: Postgres has no
+-- "alter constraint ... check", and `books_status_check` is the name it gave
+-- the inline one above.
+alter table books drop constraint if exists books_status_check;
+alter table books add constraint books_status_check
+  check (status in ('read', 'reading', 'want_to_read', 'dnf'));
+alter table books add column if not exists shelf_ids text[];
+
+-- The reader's own shelves. Each becomes a signed section of the room.
+create table if not exists shelves (
+  id          text primary key,
+  -- Set by a default in step 2, so the app never has to send it.
+  owner_id    text not null,
+  name        text not null,
+  position    integer not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
 
 create table if not exists suggestions (
   id          text primary key,
@@ -68,16 +94,28 @@ create table if not exists suggestions (
 -- library. Miss one of these two lines and the table is wide open.
 alter table books enable row level security;
 alter table suggestions enable row level security;
+alter table shelves enable row level security;
 
--- `anonymous` starts with no permissions at all. Hand it exactly two things:
--- read the shelf, and post through the suggestion slot.
+-- `anonymous` starts with no permissions at all. Hand it exactly this: read the
+-- books and the shelves they stand on, and post through the suggestion slot.
 grant usage on schema public to anonymous;
 grant select on books to anonymous;
+grant select on shelves to anonymous;
 grant insert on suggestions to anonymous;
+
+-- Spelled out for `shelves` because it arrived after the Data API was enabled,
+-- and the owner must be able to write it. Harmless if the automatic grant
+-- already covered it; RLS below still decides which rows.
+grant select, insert, update, delete on shelves to authenticated;
 
 -- The shelf is public, every status included.
 drop policy if exists books_public_read on books;
 create policy books_public_read on books
+  for select to anonymous, authenticated using (true);
+
+-- So are the reader's own shelves: visitors see the same signed sections.
+drop policy if exists shelves_public_read on shelves;
+create policy shelves_public_read on shelves
   for select to anonymous, authenticated using (true);
 
 -- Anyone may post a suggestion, but nobody may pre-triage one.
@@ -128,6 +166,16 @@ create policy books_owner_write on books
   using (owner_id = 'OWNER_ID')
   with check (owner_id = 'OWNER_ID');
 
+-- Shelves follow the books exactly: the writer's id by default, writes pinned
+-- to the literal.
+alter table shelves alter column owner_id set default auth.user_id();
+
+drop policy if exists shelves_owner_write on shelves;
+create policy shelves_owner_write on shelves
+  for all to authenticated
+  using (owner_id = 'OWNER_ID')
+  with check (owner_id = 'OWNER_ID');
+
 drop policy if exists suggestions_owner_read on suggestions;
 create policy suggestions_owner_read on suggestions
   for select to authenticated using (auth.user_id() = 'OWNER_ID');
@@ -141,10 +189,10 @@ create policy suggestions_owner_delete on suggestions
   for delete to authenticated using (auth.user_id() = 'OWNER_ID');
 
 -- ===========================================================================
--- Verify. Both rows must come back with rowsecurity = true. If either is false,
+-- Verify. Every row must come back with rowsecurity = true. If one is false,
 -- that table is readable and writable by any signed-in user.
 -- ===========================================================================
 
 select relname as table_name, relrowsecurity as rowsecurity
 from pg_class
-where relname in ('books', 'suggestions');
+where relname in ('books', 'suggestions', 'shelves');
