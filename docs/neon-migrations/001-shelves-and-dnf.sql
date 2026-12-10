@@ -8,36 +8,42 @@
 -- Running it early is safe: the old code never sends the column, it is
 -- nullable, and the wider status check accepts everything the old code writes.
 --
--- Paste it once into the Neon SQL editor, after replacing every OWNER_ID with
--- the owner's id (`select auth.user_id();` while signed in, or
--- `select id, email from neon_auth.user;`), keeping the single quotes.
+-- Paste it into the Neon SQL editor and run it AS IT IS. There is nothing to
+-- fill in: the owner's id is read from the database itself - from the books it
+-- already owns - and checked against the id the books' write policy is pinned
+-- to, so the new table cannot end up owned by anyone else. An earlier version
+-- of this file asked for the id to be pasted in by hand, and a missed
+-- placeholder aborted the whole transaction with nothing but "ROLLBACK" to say
+-- why.
 --
 -- Safe to re-run: every statement is idempotent, and it all runs in one
--- transaction, so a failure part way through leaves nothing half applied.
+-- transaction, so a failure part way through leaves nothing half applied. If a
+-- run does fail, the FIRST error is the one that matters; everything after it
+-- just says the transaction was aborted.
 
 begin;
-
--- Refuses to run until the placeholder is replaced, for the same reason as step
--- 2 of the schema file: left as it is, the literal 'OWNER_ID' would become the
--- column default AND the policy comparison, which quietly matches and hands
--- write access to any authenticated user. The concatenation survives a
--- find-and-replace of the placeholder, so the guard cannot be replaced away.
-do $$
-declare owner_id_value text := 'OWNER_ID';
-begin
-  if owner_id_value = 'OWNER' || '_ID' then
-    raise exception
-      'Migration not ready: replace the placeholder with the value of select auth.user_id() first';
-  end if;
-end $$;
 
 -- ---------------------------------------------------------------------------
 -- books: the new status, and the shelves a book is on
 -- ---------------------------------------------------------------------------
 
--- Postgres has no "alter constraint ... check", so the inline status check
--- (which it named `books_status_check`) is dropped and added back wider.
-alter table books drop constraint if exists books_status_check;
+-- Postgres has no "alter constraint ... check", so the old status check is
+-- dropped and added back wider. Found by what it checks rather than assumed by
+-- name: if it were named anything but `books_status_check`, dropping by name
+-- would quietly keep the old one, and it would go on refusing 'dnf'.
+do $$
+declare constraint_name text;
+begin
+  for constraint_name in
+    select conname from pg_constraint
+    where conrelid = 'books'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%status%'
+  loop
+    execute format('alter table books drop constraint %I', constraint_name);
+  end loop;
+end $$;
+
 alter table books add constraint books_status_check
   check (status in ('read', 'reading', 'want_to_read', 'dnf'));
 
@@ -72,15 +78,41 @@ create policy shelves_public_read on shelves
 -- if they already covered it; the policy below still decides which rows.
 grant select, insert, update, delete on shelves to authenticated;
 
--- The writer's id by default, so the app never sends it; writes pinned to the
--- owner's literal id, exactly as `books` is.
+-- The writer's id by default, so the app never sends it.
 alter table shelves alter column owner_id set default auth.user_id();
 
-drop policy if exists shelves_owner_write on shelves;
-create policy shelves_owner_write on shelves
-  for all to authenticated
-  using (owner_id = 'OWNER_ID')
-  with check (owner_id = 'OWNER_ID');
+-- Writes pinned to the owner's literal id, exactly as `books` is. The id comes
+-- from the books table, and the migration refuses to go on unless there is
+-- exactly one owner there AND the books' own write policy names that same id.
+do $$
+declare
+  owners integer;
+  book_owner text;
+begin
+  select count(distinct owner_id), min(owner_id) into owners, book_owner from books;
+  if owners <> 1 then
+    raise exception
+      'Expected the books to have exactly one owner, found %. Not guessing whose library this is.',
+      owners;
+  end if;
+
+  if not exists (
+    select 1 from pg_policies
+    where tablename = 'books'
+      and policyname = 'books_owner_write'
+      and coalesce(qual, '') like '%' || book_owner || '%'
+  ) then
+    raise exception
+      'The books write policy is not pinned to the owner of the books. Check step 2 of neon-schema.sql was run.';
+  end if;
+
+  execute 'drop policy if exists shelves_owner_write on shelves';
+  execute format(
+    'create policy shelves_owner_write on shelves for all to authenticated using (owner_id = %L) with check (owner_id = %L)',
+    book_owner,
+    book_owner
+  );
+end $$;
 
 -- Asks a PostgREST-style API to re-read the schema now rather than when its
 -- cache next expires. Nothing happens if nothing is listening.
@@ -89,25 +121,30 @@ notify pgrst, 'reload schema';
 commit;
 
 -- ---------------------------------------------------------------------------
--- Verify
+-- Verify: one result, every check true.
 -- ---------------------------------------------------------------------------
 
--- Must include 'dnf'.
-select pg_get_constraintdef(oid) as books_status_check
-from pg_constraint
-where conrelid = 'books'::regclass and conname = 'books_status_check';
-
--- Must return one row: shelf_ids, ARRAY.
-select column_name, data_type
-from information_schema.columns
-where table_name = 'books' and column_name = 'shelf_ids';
-
--- Every row must come back with rowsecurity = true.
-select relname as table_name, relrowsecurity as rowsecurity
-from pg_class
-where relname in ('books', 'suggestions', 'shelves');
-
--- Two policies, neither of them mentioning the text OWNER_ID.
-select policyname, roles, cmd, qual
-from pg_policies
-where tablename = 'shelves';
+select
+  (select pg_get_constraintdef(oid) ilike '%dnf%'
+     from pg_constraint
+     where conrelid = 'books'::regclass and conname = 'books_status_check')
+    as status_accepts_dnf,
+  (select count(*) = 1
+     from pg_constraint
+     where conrelid = 'books'::regclass
+       and contype = 'c'
+       and pg_get_constraintdef(oid) ilike '%status%')
+    as one_status_check,
+  exists (select 1 from information_schema.columns
+          where table_name = 'books' and column_name = 'shelf_ids')
+    as books_have_shelf_ids,
+  (select bool_and(relrowsecurity) from pg_class
+     where relname in ('books', 'suggestions', 'shelves'))
+    as row_security_everywhere,
+  (select count(*) = 2 from pg_policies where tablename = 'shelves')
+    as shelves_have_two_policies,
+  (select qual from pg_policies
+     where tablename = 'shelves' and policyname = 'shelves_owner_write')
+    = (select qual from pg_policies
+         where tablename = 'books' and policyname = 'books_owner_write')
+    as shelves_pinned_like_books;

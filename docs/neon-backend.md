@@ -125,9 +125,12 @@ Two things in it are worth knowing without opening it:
 `neon-schema.sql` is what a FRESH database is built from, and it is always
 complete. A database built from an earlier version of it gets the difference
 from [`neon-migrations/`](./neon-migrations/): one file per change, idempotent,
-pasted once into the SQL editor. Each one that writes a policy carries the same
-`OWNER_ID` placeholder and the same guard, so it refuses to run until the
-placeholder is replaced.
+pasted once into the SQL editor exactly as it is. A migration that writes an
+owner policy reads the owner's id from the database (the owner of the books,
+checked against the id `books_owner_write` is pinned to) rather than asking for
+it to be pasted in: a missed placeholder used to abort the whole transaction
+with nothing but "ROLLBACK" to say why. The SQL editor never reads `.env`
+files, so nothing there feeds a migration.
 
 ### 001: shelves and "did not finish"
 
