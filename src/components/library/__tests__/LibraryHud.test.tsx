@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { LibraryHud, type LibraryHudProps } from '../LibraryHud';
 
 const renderHud = (overrides: Partial<LibraryHudProps> = {}) => {
-  const onToggleKneel = vi.fn();
+  const onOpenAvatar = vi.fn();
   render(
     <LibraryHud
       bookCount={3}
@@ -12,48 +12,48 @@ const renderHud = (overrides: Partial<LibraryHudProps> = {}) => {
       pointerLocked={false}
       canUse3D
       compact
-      onToggleKneel={onToggleKneel}
-      onAddBook={() => {}}
-      onOpenSuggestions={() => {}}
-      onOpenStats={() => {}}
-      onOpenHelp={() => {}}
-      onToggleViewMode={() => {}}
+      onOpenAvatar={onOpenAvatar}
+      onAddBook={vi.fn()}
+      onOpenSuggestions={vi.fn()}
+      onOpenStats={vi.fn()}
+      onOpenHelp={vi.fn()}
+      onToggleViewMode={vi.fn()}
       {...overrides}
     />,
   );
-  return { onToggleKneel, kneel: () => screen.queryByRole('button', { name: 'Kneel' }) };
+  return { onOpenAvatar, avatar: () => screen.queryByRole('button', { name: /avatar/i }) };
 };
 
+describe('LibraryHud avatar button', () => {
+  it('is offered in the room on touch, and opens the avatar panel', () => {
+    const { avatar, onOpenAvatar } = renderHud();
+    fireEvent.click(avatar()!);
+    expect(onOpenAvatar).toHaveBeenCalledOnce();
+  });
+
+  it('is offered on a pointer too', () => {
+    const { avatar } = renderHud({ compact: false });
+    expect(avatar()).toBeTruthy();
+  });
+
+  it('goes away in Shelf view, where there is no avatar to dress', () => {
+    const { avatar } = renderHud({ viewMode: 'list' });
+    expect(avatar()).toBeNull();
+  });
+});
+
 /**
- * A phone has no C key, so kneeling to the lower shelves is a button there. It
- * belongs to the room, not to the app, so it has to come and go with the room.
+ * On touch the bottom of the screen belongs to the joystick, the Kneel and
+ * Camera buttons and the tab bar, so the HUD keeps out of it.
  */
-describe('LibraryHud kneel button', () => {
-  it('is offered on touch while in the room, and asks to kneel when pressed', () => {
-    const { onToggleKneel, kneel } = renderHud();
-    expect(kneel()?.getAttribute('aria-pressed')).toBe('false');
-    fireEvent.click(kneel()!);
-    expect(onToggleKneel).toHaveBeenCalledOnce();
+describe('LibraryHud on touch', () => {
+  it('leaves kneeling to the movement pad rather than drawing its own button', () => {
+    renderHud();
+    expect(screen.queryByRole('button', { name: 'Kneel' })).toBeNull();
   });
 
-  it('shows as pressed while the reader is kneeling', () => {
-    const { kneel } = renderHud({ kneeling: true });
-    expect(kneel()?.getAttribute('aria-pressed')).toBe('true');
-  });
-
-  it('is there for a visitor too, who cannot add books but can still look', () => {
-    const { kneel } = renderHud({ canEdit: false });
-    expect(kneel()).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Add a book' })).toBeNull();
-  });
-
-  it('goes away in Shelf view, where there is nothing to kneel in', () => {
-    const { kneel } = renderHud({ viewMode: 'list' });
-    expect(kneel()).toBeNull();
-  });
-
-  it('is left to the C key on a pointer', () => {
-    const { kneel } = renderHud({ compact: false });
-    expect(kneel()).toBeNull();
+  it('puts the hint up under the header, clear of the joystick', () => {
+    renderHud({ hint: 'Drag to look' });
+    expect(screen.getByText('Drag to look').parentElement?.className).toContain('mt-3');
   });
 });

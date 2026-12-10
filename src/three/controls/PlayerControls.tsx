@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { PointerLockControls } from '@react-three/drei';
 import { useFrame, useThree, type EventManager } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clampToRoom, moveWithCollisions } from '@/utils/collision';
-import { eyeHeightFor, paceFor, STANDING_EYE_HEIGHT, stepPosture } from '@/utils/posture';
-import type { Footprint } from '@/utils/roomLayout';
+import type { CameraMode } from '@/stores/uiStore';
+import type { Blocker } from '@/utils/followCamera';
+import { paceFor, STANDING_EYE_HEIGHT, stepPosture } from '@/utils/posture';
+import type { Footprint, RoomDimensions, SpawnPose } from '@/utils/roomLayout';
+import type { BodyState } from '../avatar/body';
+import { cameraYaw, placeCamera, turnBody, type RigState } from './cameraRig';
+import type { MoveIntent } from './moveIntent';
 
 export interface PlayerControlsProps {
   /** Controls stand down while a 2D overlay is open. */
@@ -18,13 +23,23 @@ export interface PlayerControlsProps {
   onToggleKneel?: () => void;
   reducedMotion?: boolean;
   /** The walls the player is kept inside. */
-  room: { width: number; depth: number };
+  room: RoomDimensions;
   /** Furniture the player cannot walk through. */
   obstacles?: readonly Footprint[];
   /** How wide the player is, for collision purposes. */
   radius?: number;
-  /** Where the player starts. Applied once, on mount. */
-  spawn?: { x: number; z: number };
+  /** Where the player starts and which way they look. Applied once, on mount. */
+  spawn?: SpawnPose;
+  /** Where the reader is. Written here every frame; read by the avatar. */
+  body: RefObject<BodyState>;
+  rig: RefObject<RigState>;
+  cameraMode?: CameraMode;
+  /** What the third-person camera cannot pass through. */
+  blockers?: readonly Blocker[];
+  /** Walking asked for by the on-screen keys, added to the keyboard's. */
+  moveIntent?: RefObject<MoveIntent>;
+  /** The reader pressed the camera key. Whoever owns `cameraMode` flips it. */
+  onToggleCamera?: () => void;
   onLockChange?: (locked: boolean) => void;
   /** The browser refused to hand over the mouse. */
   onLockError?: () => void;
@@ -57,11 +72,14 @@ const KEY_MAP: Record<string, keyof typeof NO_KEYS> = {
  * Ctrl+W closes the tab.
  */
 const KNEEL_KEY = 'KeyC';
+/** V for view, the key most games switch cameras on. */
+const CAMERA_KEY = 'KeyV';
 
 /**
- * First-person WASD + pointer-lock navigation. Movement is frame-rate
- * independent, damped so the camera glides rather than snaps, and resolved
- * against the furniture so you cannot walk through a bookcase.
+ * WASD + pointer-lock navigation, in first or third person. Movement is
+ * frame-rate independent, damped so the reader glides rather than snaps, and
+ * resolved against the furniture so nobody walks through a bookcase. The body
+ * moves; `placeCamera` decides where the camera goes relative to it.
  */
 export const PlayerControls = ({
   enabled = true,
@@ -74,6 +92,12 @@ export const PlayerControls = ({
   obstacles = [],
   radius = 0.34,
   spawn,
+  body,
+  rig,
+  cameraMode = 'first',
+  blockers = [],
+  moveIntent,
+  onToggleCamera,
   onLockChange,
   onLockError,
 }: PlayerControlsProps) => {
@@ -86,13 +110,21 @@ export const PlayerControls = ({
   /** 0 standing, 1 kneeling - see `stepPosture`. */
   const posture = useRef(0);
 
-  // Drop the player on a clear patch of floor. Only ever on the first frame -
-  // the room deepening as books are added must not teleport anyone.
+  // Drop the player on a clear patch of floor, facing the way the plan says.
+  // Only ever on the first frame - the hall growing as books are added must
+  // not teleport anyone.
+  //
+  // The facing matters: a camera nobody has rotated has been pointed at the
+  // origin by r3f, which from the doors is 27 degrees down at the floorboards.
   useEffect(() => {
     if (!spawn || spawned.current) return;
     spawned.current = true;
+    body.current.x = spawn.x;
+    body.current.z = spawn.z;
+    body.current.heading = spawn.yaw;
+    camera.quaternion.setFromEuler(new THREE.Euler(spawn.pitch, spawn.yaw, 0, 'YXZ'));
     camera.position.set(spawn.x, eyeHeight, spawn.z);
-  }, [camera, eyeHeight, spawn]);
+  }, [body, camera, eyeHeight, spawn]);
 
   useEffect(() => {
     const setKey = (event: KeyboardEvent, value: boolean) => {
@@ -125,15 +157,15 @@ export const PlayerControls = ({
    * the reader to the floor behind the dialog.
    */
   useEffect(() => {
-    if (!enabled || !onToggleKneel) return;
+    if (!enabled) return;
     const onDown = (event: KeyboardEvent) => {
-      if (event.code !== KNEEL_KEY || event.repeat) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      onToggleKneel();
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.code === KNEEL_KEY) onToggleKneel?.();
+      else if (event.code === CAMERA_KEY) onToggleCamera?.();
     };
     window.addEventListener('keydown', onDown);
     return () => window.removeEventListener('keydown', onDown);
-  }, [enabled, onToggleKneel]);
+  }, [enabled, onToggleKneel, onToggleCamera]);
 
   /**
    * Hand the cursor back the moment a panel opens, and KEEP handing it back
@@ -218,9 +250,16 @@ export const PlayerControls = ({
     const { forward: f, back: b, left: l, right: r } = keys.current;
     posture.current = stepPosture(posture.current, kneeling, delta, reducedMotion);
 
-    direction.set(Number(r) - Number(l), 0, Number(b) - Number(f));
-    const moving = enabled && direction.lengthSq() > 0;
-    if (moving) direction.normalize();
+    const intent = moveIntent?.current;
+    direction.set(
+      Number(r) - Number(l) + (intent?.x ?? 0),
+      0,
+      Number(b) - Number(f) - (intent?.y ?? 0),
+    );
+    const moving = enabled && direction.lengthSq() > 1e-4;
+    // Never faster than full pace, but a joystick or keycap pushed halfway
+    // walks at half pace.
+    if (direction.lengthSq() > 1) direction.normalize();
 
     camera.getWorldDirection(forward);
     forward.y = 0;
@@ -232,7 +271,8 @@ export const PlayerControls = ({
     velocity.current.z += (right.z * direction.x - forward.z * direction.z) * acceleration * delta;
     velocity.current.multiplyScalar(Math.exp(-9 * delta));
 
-    const from = { x: camera.position.x, z: camera.position.z };
+    const self = body.current;
+    const from = { x: self.x, z: self.z };
     const wanted = clampToRoom(
       { x: from.x + velocity.current.x * delta, z: from.z + velocity.current.z * delta },
       room,
@@ -245,7 +285,12 @@ export const PlayerControls = ({
     if (next.x !== wanted.x) velocity.current.x = 0;
     if (next.z !== wanted.z) velocity.current.z = 0;
 
-    camera.position.set(next.x, eyeHeightFor(posture.current, eyeHeight), next.z);
+    self.speed = Math.hypot(next.x - from.x, next.z - from.z) / Math.max(delta, 1e-4);
+    self.x = next.x;
+    self.z = next.z;
+    self.posture = posture.current;
+    turnBody(self, cameraMode, cameraYaw(camera), next.x - from.x, next.z - from.z, delta);
+    placeCamera(camera, self, cameraMode, rig.current, room, blockers, delta, eyeHeight);
   });
 
   /**

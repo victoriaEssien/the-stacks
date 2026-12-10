@@ -6,7 +6,7 @@
  * stores `Book`.
  */
 
-export const READING_STATUSES = ['want_to_read', 'reading', 'read'] as const;
+export const READING_STATUSES = ['want_to_read', 'reading', 'read', 'dnf'] as const;
 export type ReadingStatus = (typeof READING_STATUSES)[number];
 
 /** An ISO-8601 date string (`YYYY-MM-DD`) or full timestamp. */
@@ -42,6 +42,12 @@ export interface ReadingRecord {
   thoughts?: string;
   favoriteQuote?: string;
   wouldRecommend?: boolean;
+  /**
+   * The reader's own shelves this book is on (`Shelf.id`s), in no particular
+   * order. A book can be on several; in the room it stands on the first of
+   * them, by the shelves' own order - see `utils/librarySections.ts`.
+   */
+  shelfIds?: string[];
 }
 
 export interface Book extends ExternalBook, ReadingRecord {
@@ -76,6 +82,15 @@ export type BookEdits = Partial<BookDetails>;
 export const UNFINISHED_STATUS_LABEL: Partial<Record<ReadingStatus, string>> = {
   reading: 'Reading',
   want_to_read: 'Want to read',
+  dnf: 'Did not finish',
+};
+
+/** Every status, as a person would say it. Never show the raw value. */
+export const STATUS_LABEL: Record<ReadingStatus, string> = {
+  read: 'Read',
+  reading: 'Reading',
+  want_to_read: 'Want to read',
+  dnf: 'Did not finish',
 };
 
 export const isReadingStatus = (value: unknown): value is ReadingStatus =>

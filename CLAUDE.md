@@ -17,7 +17,14 @@ Mobile is in as well: touch devices get the real room, driven by drag, tap and
 pinch instead of pointer lock, plus a thumb-reachable HUD, bottom-sheet panels
 and safe-area insets. See "Touch" below.
 
-Phase 6 (future features, spec section 18) is deliberately untouched.
+The room is now a library HALL (see "The library hall"): stack ranges in
+alcoves with section signs, arched windows that show the owner's real time of
+day and weather, reading tables, a front desk and a reading nook. Every status
+has a place on the shelves (Read, To Be Read, Did Not Finish) and the owner can
+make shelves of their own. The reader can walk as themselves or follow an
+avatar (V, or the Camera button), with on-screen keys or a joystick.
+
+Phase 6 is otherwise untouched.
 
 ## Commands
 
@@ -49,16 +56,16 @@ These come from the spec's agent instructions. Do not quietly break them.
 3. **Persistence is behind `Repository<T>`.** `LocalStorageRepository` is the
    current implementation. Moving to Supabase/Postgres/an API means writing a
    new class and swapping two lines in `services/persistence/repositories.ts`.
-4. **Shelf placement is computed, never hand-authored.** `utils/shelfLayout.ts`
-   packs books left-to-right, wraps to the next shelf, then spills into a new
-   bookcase. It is pure and deterministic — test it, don't eyeball it.
-   So is the room: `utils/roomLayout.ts` decides where the bookcases and the
-   furniture stand, and deepens the room when the walls fill up. Nothing in
-   `src/three/` should carry a hand-typed coordinate for a piece of furniture —
-   add it to the plan instead, so collision and rendering cannot drift apart.
-   **Where the reader STANDS is part of that plan too** (`spawnPoint`,
-   `framedWidth`): it is pure geometry, it depends on the room, and it has to be
-   clamped against the same footprints collision uses.
+4. **Placement is computed, never hand-authored.** `utils/librarySections.ts`
+   decides which section each book stands in, `utils/shelfLayout.ts` packs a
+   section's books left-to-right and top-down, and `utils/roomLayout.ts` plans
+   the hall: ranges, faces, windows, tables, desk, nook, and how the hall
+   deepens. All pure and deterministic — test them, don't eyeball them. Nothing
+   in `src/three/` should carry a hand-typed coordinate for a piece of
+   furniture — add it to the plan instead, so collision, the camera and
+   rendering cannot drift apart. **Where the reader STANDS is part of that plan
+   too** (`spawnPose`): position, yaw and pitch, tested against the same
+   footprints collision uses.
 5. **Book sizes are derived deterministically** from page count and a hash of
    the book id (`utils/bookDimensions.ts`), so a book never changes size
    between renders or reloads. Books stand COVER-OUT, so `width` is the cover
@@ -79,12 +86,16 @@ These come from the spec's agent instructions. Do not quietly break them.
     `App` picks `pointer-lock` or `touch` from `useIsCoarsePointer` and passes it
     to `LibraryScene`, which mounts `PlayerControls` or `TouchControls`. Neither
     knows about the other. Everything they share - collision, the room plan, the
-    shelf layout, posture - is pure and does not care what is driving the
-    camera, so a third scheme (a gamepad, say) is one more sibling and no edits
-    elsewhere.
+    shelf layout, posture, `controls/cameraRig.ts` - is pure or scheme-blind, so
+    a third scheme (a gamepad, say) is one more sibling and no edits elsewhere.
+    **The controls move a BODY, not the camera** (`avatar/body.ts`). Collision
+    applies to the body; `placeCamera` then puts the camera at its eyes (first
+    person) or behind its right shoulder (third), and the `Avatar` reads the
+    same body. Camera mode is orthogonal to the input scheme.
 
-11. **`api/` is ours, and it is the only server there is.** Two Vercel
-    functions: `api/cover.ts` and `api/search.ts`. Four rules keep them working.
+11. **`api/` is ours, and it is the only server there is.** Three Vercel
+    functions: `api/cover.ts`, `api/search.ts` and `api/weather.ts`. Four rules
+    keep them working.
     - TypeScript path aliases do NOT work inside `api/` (Vercel's own docs say
       so), so imports there are relative.
     - **Those imports name the COMPILED file: `./covers.js`, not
@@ -240,9 +251,17 @@ enough to use directly.** Measured against the live API while looking for
 - `public/icon.svg` is the source of truth for the app icons; the PNGs beside it
   were rasterised from it with headless Chrome rather than by adding an image
   library to devDependencies. Redraw them the same way if the mark changes.
-- `TouchControls` is the mobile camera: drag to look, tap anywhere in the room to
-  walk there, pinch to lean in. No on-screen joystick - it would fill a quarter
-  of a small screen with the one thing on it that is not the library.
+- `TouchControls` is the mobile camera: a joystick (`MovementPad`) to walk,
+  drag to look, tap anywhere in the room to walk there, pinch to lean in. There
+  was deliberately no joystick in the nine metre room; in a hall where walking
+  is most of what you do, and with an avatar to steer, it earns its corner.
+  `MovementPad` writes a `MoveIntent` ref that `App` hands to both the HUD and
+  the scene, and it also draws the Kneel and Camera buttons (on a pointer, the
+  W A S D keycaps that light up as keys are pressed and can be held with the
+  mouse). An action cap lights from the keyboard but never fires from it: the
+  controls already handle C and V, and firing twice would toggle back.
+- On touch, hints and toasts go up under the header: the bottom of the screen
+  belongs to the joystick, the action buttons, the Fab and the tab bar.
 - **Tap-to-walk is on a `<group>` around the whole room, not on the floor.**
   `fov` is VERTICAL, so a phone held upright sees perhaps 40 degrees across and
   its nearest visible floor is metres away - a floor-only target leaves most of
@@ -314,33 +333,64 @@ of them and the symptom comes straight back.
   `stepPosture` (smoothstep, reversible halfway down, a cut under reduced
   motion), and walking slows to half pace on the knees.
 
-## The room is furnished as a library
+## The library hall
 
-- **Every wall the base room can hold a bookcase against gets one, whether or
-  not there is anything to put on it.** `furnishedCaseCount` is the minimum and
-  `baseRoomCapacity` computes it - four cases on the back wall and three on each
-  side, ten in total, fifty shelves. Not a chosen number: it is what the room's
-  own width and depth allow, and `requiredDepth` of it is still the base depth,
-  so furnishing the walls costs no extra room. A test asserts those two
-  calculations cannot drift apart.
-- The point is that this is a LIBRARY. One bookcase alone in a nine metre room
-  reads as an empty room with a bookcase in it, no matter how good the bookcase
-  is. Beyond the base capacity the old behaviour takes over and the room deepens.
-- **Furnishing the walls broke the spawn, and the fix is worth knowing.** Books
-  pack from the first case, and with one case that case was the middle of the
-  back wall; with ten it is the LEFT END of it. Following the books that far put
-  the reader in among the side-wall shelves with one filling half the screen.
-  `spawnPoint` now clamps both axes into the open floor, and a test walks every
-  screen shape past `isBlocked` with the real obstacle list to prove the reader
-  never arrives inside the furniture.
-- **`framedWidth` frames TWO bookcases, and that number was arrived at by
-  looking.** Framing the whole back run stands the reader so far back that the
-  shelves occupy the top third of the screen and the rest is floor; framing one
-  case reads as a single piece of furniture rather than a wall. Two is the
-  narrowest frame that reads as shelving.
-- `src/data/seed.ts` exists for exactly this kind of work: `placeholderBooks(n)`
-  fills the shelves with invented titles so the layout can be judged at a size
-  the real library has not reached. Nothing imports it.
+- **It is a hall, not a room lined with shelves.** Ranges two bookcases wide
+  stand out from both side walls and make alcoves; their FRONT faces look
+  towards the doors, so walking in you see shelves rather than range-ends.
+  Above each alcove is an arched window, down the aisle runs a red runner with a
+  reading table per alcove, the front desk and a reading nook flank the
+  entrance, and the back wall is a tall window over a window seat.
+  `BASE_RANGES_PER_SIDE` (3) is what reads as a hall; the base hall shelves all
+  six front faces whatever the collection, then opens the range BACKS, then adds
+  a range a side. `faceSlot` is ordered so a face never moves as the hall grows
+  - a test pins it - because a section jumping alcoves when a book is added
+    would be disorienting.
+- **Sections.** `buildSections` partitions the library: Read, To Be Read, the
+  owner's own shelves (in their order), Did Not Finish; books being read go on
+  the front desk, all of them. A read book on custom shelves stands on the
+  first; an UNREAD book stays in To Be Read even when it is on a custom shelf.
+  Each section starts on a fresh face and owns whole faces, so a sign always
+  names everything beneath it. Within a face the aisle-end case fills first,
+  because it is the one seen from the aisle.
+- **Empty shelves carry ornaments** (`utils/shelfDecor.ts`): about half of the
+  shelves with no books get a plant, vase, candles, a framed print or a jar,
+  instanced so they cost a handful of draw calls. Only fully empty shelves, so a
+  book arriving displaces an ornament rather than squeezing in beside it.
+- **Lettering is drawn on canvases** (`materials/textTexture.ts`) with the
+  app's serif, which is a stack of system faces and needs no download. drei's
+  `Text` is no longer used anywhere: it fetched its font from a CDN and left
+  every label blank offline.
+- Structural meshes share geometry: a bookcase is three merged meshes (one per
+  wood), a chair two, an armchair three, a window five shared by every window
+  of its size. `useSharedMaterials` is a true module-wide singleton now; before,
+  each caller got its own copy.
+- The suggestion box sits on the front desk: wood, a brass slot in the lid, a
+  glass front behind which the notes visibly pile up (up to 16) without being
+  readable, a "Suggest a book" tent card, and a note that drops through the
+  slot when one is posted.
+
+## The sky
+
+- **The windows show the OWNER's day, not the visitor's.** It is their
+  library: a visitor in another time zone sees the owner's evening, and rain
+  when it is raining where the owner is. `/api/weather` reads
+  `LIBRARY_LATITUDE` / `LIBRARY_LONGITUDE` (server only, no `VITE_`), asks
+  Open-Meteo, and returns only the condition, sunrise and sunset (rounded to
+  five minutes, because the pair would otherwise locate the owner) and the UTC
+  offset. Unset, it answers 204 and the windows follow the browser's clock with
+  clear skies. Same response for everyone, so it is CDN-cached.
+- `utils/daylight.ts` turns an hour and the weather into a `SkyState` and a
+  `SkyLook` (colours and light levels); `useSky` polls every 15 minutes and
+  ticks the clock every minute. `?weather=rain&hour=21.5` previews any sky - an
+  unadvertised tool for the owner and for verification.
+- **The windows are real openings.** The walls are shapes with arched holes, the
+  sky dome and the grounds are outside, and the ONE shadow-casting light is the
+  sky: sun by day, moon by night, always through the LEFT-hand windows
+  (`utils/sunPath.ts`), so the walls and ceiling cast the shadows that make the
+  pools of light on the floor. Lamps are point lights without shadows.
+- The glass is one shared shader material (rain runs down it, frost creeps in
+  with snow). Reduced motion freezes the sky's and the glass's animation.
 
 ## The link preview
 
@@ -385,8 +435,8 @@ room.
   Anything tiled must be seamless: blotches at arbitrary positions do not wrap,
   and their cut edges line up into a grid that reads as brickwork.
 - Cover textures are cached by URL in `three/materials/useCoverTexture.ts`.
-- One shadow-casting light. Adding more is the fastest way to tank the frame
-  rate in a room this size.
+- One shadow-casting light, and it is the sky (see "The sky"). Adding more is
+  the fastest way to tank the frame rate in a hall this size.
 - `dpr` is capped in `LibraryCanvas`; `AdaptiveDpr` drops it under load.
 - A book is ONE mesh with a six-material array and no text — the cover already
   carries the title. Keep it that way; it is what makes a wall of them
@@ -446,15 +496,13 @@ real Chrome, and they are the reason the loading states are where they are.
 
 ## Known gaps (deliberate)
 
-- The spawn still leans towards the first book rather than centring on the room,
-  so a small collection sits left of centre. That is on purpose - the books are
-  the subject - but it means the right-hand half of the arrival view is empty
-  shelving.
-- In portrait the reader stands far enough back to get two cases across, and
-  because `fov` is vertical that leaves a tall band of bare wall above the
-  shelves. Pitching the camera down slightly would fix it; it has not been done.
-- `TouchControls` has no inertia on the look-drag and no way to walk backwards
-  except tapping behind you - turn first, then tap.
+- **Shelves need a migration before deploying**:
+  `docs/neon-migrations/001-shelves-and-dnf.sql`. Every book save now sends
+  `shelf_ids`, so a database without the column refuses every save.
+- The avatar, the third-person camera and the joystick were verified in
+  headless Chrome, never on a physical phone.
+- `TouchControls` has no inertia on the look-drag.
+- The localStorage-to-Neon move does not carry custom shelves.
 - The 3D layer has no automated coverage — jsdom has no WebGL, so `App.test.tsx`
   exercises the list-mode path only. Everything the room does that is worth
   asserting lives in `utils/` (layout, collision, dimensions, gestures) and is
@@ -462,9 +510,6 @@ real Chrome, and they are the reason the loading states are where they are.
   shell and the cover pipeline were proved by driving real Chrome under device
   emulation — never on a physical handset, so the safe-area insets in particular
   are reasoned rather than seen.
-- `drei/Text` fetches its default font from a Google CDN on first render, so
-  the desk label and the empty-shelf card are blank offline. Bundling a font
-  would fix it. Books are unaffected — they carry no text.
 - Cover textures are cached by URL and never evicted, and so are the spine
   colours sampled from them (`three/materials/useCoverColor.ts`). Fine for a
   personal library; a shared one would want an LRU.

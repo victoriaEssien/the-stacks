@@ -110,7 +110,7 @@ flag a table that does not.
 The runnable version lives in [`neon-schema.sql`](./neon-schema.sql). Paste that
 into the Neon SQL editor rather than copying out of this file. It is idempotent,
 so a failed run can be fixed and pasted again, and it ends with a check that RLS
-is actually on for both tables.
+is actually on for every table.
 
 Two things in it are worth knowing without opening it:
 
@@ -119,6 +119,41 @@ Two things in it are worth knowing without opening it:
 - `books.owner_id` gets a default of your literal user id in step 2, so the app
   never sends it and cannot get it wrong. That is also why the file has two
   steps: your user id does not exist until you have signed in once.
+
+## Migrations
+
+`neon-schema.sql` is what a FRESH database is built from, and it is always
+complete. A database built from an earlier version of it gets the difference
+from [`neon-migrations/`](./neon-migrations/): one file per change, idempotent,
+pasted once into the SQL editor exactly as it is. A migration that writes an
+owner policy reads the owner's id from the database (the owner of the books,
+checked against the id `books_owner_write` is pinned to) rather than asking for
+it to be pasted in: a missed placeholder used to abort the whole transaction
+with nothing but "ROLLBACK" to say why. The SQL editor never reads `.env`
+files, so nothing there feeds a migration.
+
+### 001: shelves and "did not finish"
+
+[`001-shelves-and-dnf.sql`](./neon-migrations/001-shelves-and-dnf.sql) adds the
+`dnf` status to the `books` check, a `books.shelf_ids text[]` column, and a
+`shelves` table with RLS, public read and owner-only write.
+
+**Run it BEFORE deploying the code that uses it.** Every book save now sends
+`shelf_ids`, and the Data API refuses a write that names a column the table
+does not have, so on an unmigrated database every edit and every new book
+fails, and so does marking a book "Did not finish". The other order is safe:
+the old code never sends the column, it is nullable, and the wider check
+accepts every status the old code writes.
+
+Reading is not affected the same way. Without the `shelves` table the library
+still opens: the shelves fail to load, that is logged once in the console, and
+every book is still there under its status.
+
+If saves still fail straight after the migration, saying `shelf_ids` is not in
+the schema cache, the Data API is answering from its cached copy of the old
+schema. The migration ends with `notify pgrst, 'reload schema'` to ask it to
+re-read; if Neon's implementation does not act on that, look for a schema
+refresh in the Data API settings in the console.
 
 ## Signing in
 

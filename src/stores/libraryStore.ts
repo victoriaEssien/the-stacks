@@ -80,7 +80,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set((state) => ({
       books: [...state.books, book],
       error: undefined,
-      justAddedId: book.status === 'read' ? book.id : undefined,
+      justAddedId: book.id,
     }));
     return book;
   },

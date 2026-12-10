@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import type { Book, BookDetails } from '@/models';
-import { authorLine, publishedYear } from '@/models';
+import { authorLine, publishedYear, shelvesOf, STATUS_LABEL } from '@/models';
 import { selectCanEdit, useAuthStore } from '@/stores/authStore';
 import { useLibraryStore } from '@/stores/libraryStore';
+import { useShelfStore } from '@/stores/shelfStore';
 import { Button, Panel, StarRating } from '@/components/ui';
 import { BookCover } from './BookCover';
 import { BookDetailsForm } from './BookDetailsForm';
@@ -12,9 +13,9 @@ export interface BookInfoPanelProps {
   onClose: () => void;
 }
 
-const Detail = ({ label, value }: { label: string; value?: string }) =>
+const Detail = ({ label, value, wide }: { label: string; value?: string; wide?: boolean }) =>
   value ? (
-    <div>
+    <div className={wide ? 'col-span-2' : undefined}>
       <dt className="text-xs uppercase tracking-wide text-parchment-dim">{label}</dt>
       <dd className="text-sm text-parchment">{value}</dd>
     </div>
@@ -26,6 +27,10 @@ export const BookInfoPanel = ({ book, onClose }: BookInfoPanelProps) => {
   const canEdit = useAuthStore(selectCanEdit);
   const updateBook = useLibraryStore((state) => state.updateBook);
   const removeBook = useLibraryStore((state) => state.removeBook);
+  const shelves = useShelfStore((state) => state.shelves);
+  const shelfNames = shelvesOf(book.shelfIds, shelves)
+    .map((shelf) => shelf.name)
+    .join(', ');
 
   const handleSubmit = async (details: BookDetails) => {
     await updateBook(book.id, details);
@@ -86,7 +91,10 @@ export const BookInfoPanel = ({ book, onClose }: BookInfoPanelProps) => {
 
         <dl className="grid grid-cols-2 gap-4">
           <Detail label="Started" value={book.dateStarted} />
-          <Detail label="Finished" value={book.dateFinished} />
+          <Detail
+            label={book.status === 'dnf' ? 'Stopped' : 'Finished'}
+            value={book.dateFinished}
+          />
           <Detail label="Publisher" value={book.publisher} />
           <Detail label="Published" value={publishedYear(book)?.toString()} />
           <Detail label="Pages" value={book.pageCount ? String(book.pageCount) : undefined} />
@@ -97,7 +105,8 @@ export const BookInfoPanel = ({ book, onClose }: BookInfoPanelProps) => {
               book.wouldRecommend === undefined ? undefined : book.wouldRecommend ? 'Yes' : 'No'
             }
           />
-          <Detail label="Shelf" value={book.status.replace(/_/g, ' ')} />
+          <Detail label="Status" value={STATUS_LABEL[book.status]} />
+          <Detail label="Shelves" value={shelfNames || undefined} wide />
         </dl>
 
         {book.thoughts && (
